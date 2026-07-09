@@ -11,6 +11,11 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.venv
+__pycache__
+*.py[cod]
+*.egg-info/
 
 # Editor directories and files
 .vscode/*

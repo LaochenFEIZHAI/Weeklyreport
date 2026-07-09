@@ -216,3 +216,64 @@
 .empty-state p {
   font-size: 16px;
 }
+
+.state-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 64px 24px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  color: var(--text);
+  min-height: 200px;
+  justify-content: center;
+}
+
+.state-card.state-error {
+  gap: 12px;
+}
+
+.state-text {
+  font-size: 15px;
+  text-align: center;
+  line-height: 1.5;
+}
+
+.spinner {
+  width: 32px;
+  height: 32px;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.retry-btn {
+  padding: 8px 20px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-h);
+  font-size: 14px;
+  font-family: var(--sans);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: border-color 0.2s, transform 0.1s;
+}
+
+.retry-btn:hover {
+  border-color: var(--accent-border);
+}
+
+.retry-btn:active {
+  transform: scale(0.96);
+}

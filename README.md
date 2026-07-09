@@ -28,6 +28,41 @@ npm run dev      # 启动开发服务器
 npm run build    # 生产构建
 ```
 
+## 后端服务
+
+仓库包含一个 FastAPI 后端半成品的完整化实现，位于 `backend/`。它提供周报文件导入、LLM 分类、人工修正、发布版本、回滚、公开 dashboard payload、用户和审计日志接口。
+
+```bash
+cd backend
+cp .env.example .env
+docker compose up -d db redis
+python -m pip install -e ".[dev]"
+alembic upgrade head
+python -m app.scripts.seed
+uvicorn app.main:app --reload
+```
+
+后端详细说明见 `backend/README.md`，OpenCode/代理对接流程见 `docs/opencode-backend-integration.md`。
+
+## 后台管理 UI
+
+前端已接入后台管理页面，入口为 `http://localhost:5173/admin/login`。本地联调请使用 `localhost` 启动前端，默认后端 CORS 来源是 `FRONTEND_ORIGIN=http://localhost:5173`。
+
+seed 后默认管理员账号：
+
+```text
+用户名：admin
+密码：change-me
+```
+
+后台功能包括：
+
+- **导入管理**：下载模板、上传周报文件、查看导入批次
+- **批次审核**：行内编辑日期、科室、区域、描述和最终分类，保存后发布为公开看板版本
+- **版本管理**：按周查看已发布版本，并支持管理员回滚
+- **审计日志**：查看登录、导入、发布、回滚等操作记录
+- **用户管理**：管理员可新增用户、调整角色/启用状态、重置密码
+
 ## 数据结构
 
 工单数据定义在 `src/data/tickets.ts`，每条工单包含以下字段：
@@ -50,12 +85,19 @@ interface Ticket {
 
 ```
 src/
+├── api/
+│   ├── dashboard.ts         # 公开看板 API client
+│   ├── types.ts             # 公开接口响应类型
+│   ├── admin.ts             # 后台管理 API client
+│   └── adminTypes.ts        # 后台管理接口类型
+├── admin/                   # 后台管理 UI 页面与样式
 ├── data/tickets.ts          # 工单结构化数据
 ├── components/
 │   ├── CategoryPie.tsx      # 四大分类占比（环形饼图）
 │   ├── DateBar.tsx          # 按日期分布（堆叠柱状图）
 │   └── DeptBar.tsx          # 按科室分布（横向堆叠柱状图）
 ├── chartTheme.ts            # 图表配色（日间/夜间）
+├── router.tsx               # 轻量路由（公开看板 + admin）
 ├── weekUtils.ts             # ISO 周次工具函数
 ├── App.tsx                  # 看板主页面
 ├── App.css                  # 看板样式
