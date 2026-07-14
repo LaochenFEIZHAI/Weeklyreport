@@ -81,6 +81,25 @@ docker compose --env-file .env.production -f docker-compose.prod.yml --profile t
 
 Set `ADMIN_RESET_PASSWORD=false` again after the reset.
 
+## PostgreSQL Password Rotation
+
+`POSTGRES_PASSWORD` is applied automatically only when PostgreSQL initializes a
+new data volume. Changing it in `.env.production` does not update the database
+role stored in an existing volume. If the API log reports `password
+authentication failed`, keep the volume, update `.env.production`, and run:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T db \
+  sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres' \
+  < deploy/postgres/sync-password.sql
+
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d api web
+```
+
+The SQL helper reads the new password from the database container environment;
+the password is not embedded in the command or printed to the terminal. This
+operation preserves the existing PostgreSQL volume and business data.
+
 ## LLM Classification
 
 The importer works without an LLM key: rows are parsed and marked for manual review. To enable automatic classification, set:
