@@ -392,6 +392,12 @@
   color: var(--text);
 }
 
+.import-batch-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 /* Badges */
 .badge {
   display: inline-block;

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from '../router'
 import {
+  deleteImport,
   downloadTemplate,
   listImports,
   uploadImportWithProgress,
@@ -30,7 +31,7 @@ const progressStageLabels: Record<ImportProgressStage, string> = {
 }
 
 export default function ImportsListPage() {
-  const { onAuthExpired } = useAuth()
+  const { user, onAuthExpired } = useAuth()
   const [batches, setBatches] = useState<ImportBatchOut[]>([])
   const [phase, setPhase] = useState<'loading' | 'error' | 'ready'>('loading')
   const [errorMsg, setErrorMsg] = useState('')
@@ -41,6 +42,8 @@ export default function ImportsListPage() {
   const [uploadFilename, setUploadFilename] = useState('')
   const [uploadProgress, setUploadProgress] = useState<ImportProgressUpdate | null>(null)
   const [downloading, setDownloading] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
+  const [deletingId, setDeletingId] = useState<number | null>(null)
   const fileRef = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async () => {
@@ -124,6 +127,29 @@ export default function ImportsListPage() {
     } finally {
       setUploading(false)
       if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const handleDelete = async (batch: ImportBatchOut) => {
+    if (deletingId !== null || batch.status !== 'draft') return
+    setDeletingId(batch.id)
+    setUploadMsg(null)
+    try {
+      await deleteImport(batch.id)
+      setBatches((current) => current.filter((item) => item.id !== batch.id))
+      setConfirmDeleteId(null)
+      setUploadMsg({ type: 'success', text: `已删除草稿：${batch.filename}` })
+    } catch (e: unknown) {
+      if (e instanceof AdminError && e.kind === 'auth') {
+        onAuthExpired()
+        return
+      }
+      setUploadMsg({
+        type: 'error',
+        text: e instanceof AdminError ? (e.detail ?? e.message) : '删除草稿失败',
+      })
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -268,9 +294,41 @@ export default function ImportsListPage() {
                   <td className="cell-mono">{formatDate(b.created_at)}</td>
                   <td className="cell-mono">{formatDate(b.published_at)}</td>
                   <td>
-                    <Link to={`/admin/imports/${b.id}`} className="btn btn--ghost btn--sm">
-                      详情
-                    </Link>
+                    <div className="import-batch-actions">
+                      <Link to={`/admin/imports/${b.id}`} className="btn btn--ghost btn--sm">
+                        详情
+                      </Link>
+                      {b.status === 'draft' && user?.role !== 'viewer' && (
+                        confirmDeleteId === b.id ? (
+                          <>
+                            <button
+                              className="btn btn--danger btn--sm"
+                              aria-label={`确认删除 ${b.filename}`}
+                              disabled={deletingId !== null}
+                              onClick={() => void handleDelete(b)}
+                            >
+                              {deletingId === b.id ? '删除中…' : '确认删除'}
+                            </button>
+                            <button
+                              className="btn btn--ghost btn--sm"
+                              disabled={deletingId !== null}
+                              onClick={() => setConfirmDeleteId(null)}
+                            >
+                              取消
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            className="btn btn--danger btn--ghost btn--sm"
+                            aria-label={`删除 ${b.filename}`}
+                            disabled={deletingId !== null}
+                            onClick={() => setConfirmDeleteId(b.id)}
+                          >
+                            删除
+                          </button>
+                        )
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

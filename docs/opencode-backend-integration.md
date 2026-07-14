@@ -113,6 +113,15 @@ List recent import batches when resuming work:
 GET /api/admin/imports?weekKey=2026-W27&status=draft
 ```
 
+Administrators and editors may delete an unneeded draft batch and its imported rows:
+
+```http
+DELETE /api/admin/imports/{batch_id}
+```
+
+Only a batch whose status is `draft` can be deleted. Published or failed batches are
+retained, and every successful deletion is written to the audit log.
+
 Patch rows before publish:
 
 ```http

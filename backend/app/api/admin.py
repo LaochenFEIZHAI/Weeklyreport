@@ -592,6 +592,39 @@ def get_import(
     return serialize_batch(batch)
 
 
+@router.delete("/imports/{batch_id}")
+def delete_import(
+    batch_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(Role.ADMIN, Role.EDITOR)),
+) -> dict[str, bool]:
+    batch = db.scalar(
+        select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update()
+    )
+    if not batch:
+        raise HTTPException(status_code=404, detail="导入批次不存在")
+    if batch.status != ImportStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="只能删除 draft 状态的导入批次")
+
+    write_audit(
+        db,
+        actor=user,
+        action="import_deleted",
+        entity_type="import_batch",
+        entity_id=batch.id,
+        metadata={
+            "filename": batch.filename,
+            "weekKey": batch.week_key,
+            "rows": batch.total_rows,
+        },
+        request=request,
+    )
+    db.delete(batch)
+    db.commit()
+    return {"ok": True}
+
+
 @router.patch("/imports/{batch_id}/rows", response_model=ImportBatchOut)
 def patch_import_rows(
     batch_id: int,

@@ -68,4 +68,24 @@ test('admin can import, review, publish, and update the public dashboard', async
   await expect(page.getByLabel('选择周次')).toHaveValue('2026-W28')
   await expect(page.getByText(/共 1 单工单/)).toBeVisible()
   await expect(page.getByText(printerCategory)).toBeVisible()
+
+  await page.goto('/admin/imports')
+  const deleteCsvPath = testInfo.outputPath('weeklyreport-delete.csv')
+  await fs.writeFile(
+    deleteCsvPath,
+    '\ufeff日期,科室,问题描述,区域\n2026-07-13,验收科,待删除的打印机测试,护士站\n',
+    'utf8',
+  )
+  const deleteFileChooserPromise = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '选择文件上传' }).click()
+  const deleteFileChooser = await deleteFileChooserPromise
+  await deleteFileChooser.setFiles(deleteCsvPath)
+
+  await expect(page.getByText(/上传成功：weeklyreport-delete\.csv/)).toBeVisible()
+  const deleteRow = page.getByRole('row', { name: /weeklyreport-delete\.csv/ })
+  await expect(deleteRow).toBeVisible()
+  await deleteRow.getByRole('button', { name: '删除 weeklyreport-delete.csv' }).click()
+  await deleteRow.getByRole('button', { name: '确认删除 weeklyreport-delete.csv' }).click()
+  await expect(page.getByText('已删除草稿：weeklyreport-delete.csv')).toBeVisible()
+  await expect(deleteRow).toHaveCount(0)
 })

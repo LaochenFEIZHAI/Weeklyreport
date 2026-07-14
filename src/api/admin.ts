@@ -322,6 +322,12 @@ export function getBatch(id: number): Promise<ImportBatchOut> {
   return adminFetch<ImportBatchOut>(`/api/admin/imports/${id}`)
 }
 
+export function deleteImport(id: number): Promise<{ ok: boolean }> {
+  return adminFetch<{ ok: boolean }>(`/api/admin/imports/${id}`, {
+    method: 'DELETE',
+  })
+}
+
 export function patchRows(id: number, body: ImportRowsPatchRequest): Promise<ImportBatchOut> {
   return adminFetch<ImportBatchOut>(`/api/admin/imports/${id}/rows`, {
     method: 'PATCH',

@@ -1,6 +1,10 @@
 import json
 
-from app.constants import Category
+from sqlalchemy import func, select
+
+from app.constants import Category, Role
+from app.core.security import hash_password
+from app.models import AuditLog, ImportBatch, ImportRow, User
 from app.services.classifier import ClassificationResult
 
 
@@ -51,6 +55,72 @@ def test_streaming_import_reports_progress_and_returns_batch(client, admin_user,
     assert completed["progress"] == 100
     assert completed["batch"]["filename"] == "stream-progress.csv"
     assert completed["batch"]["total_rows"] == 2
+
+
+def test_draft_import_can_be_deleted_but_published_import_cannot(
+    client, admin_user, db_session, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysPrinterClassifier)
+    assert client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    ).status_code == 200
+
+    content = "日期,科室,问题描述\n2026-06-29,骨一科,打印机故障\n".encode()
+    draft = client.post(
+        "/api/admin/imports",
+        files={"file": ("delete-draft.csv", content, "text/csv")},
+    ).json()
+
+    viewer = User(
+        username="import-viewer",
+        password_hash=hash_password("viewer-password"),
+        role=Role.VIEWER,
+        is_active=True,
+    )
+    db_session.add(viewer)
+    db_session.commit()
+    assert client.post("/api/admin/auth/logout").status_code == 200
+    assert client.post(
+        "/api/admin/auth/login",
+        json={"username": "import-viewer", "password": "viewer-password"},
+    ).status_code == 200
+    assert client.delete(f"/api/admin/imports/{draft['id']}").status_code == 403
+
+    assert client.post("/api/admin/auth/logout").status_code == 200
+    assert client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    ).status_code == 200
+    deleted = client.delete(f"/api/admin/imports/{draft['id']}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"ok": True}
+    assert client.get(f"/api/admin/imports/{draft['id']}").status_code == 404
+
+    db_session.expire_all()
+    assert db_session.scalar(
+        select(func.count()).select_from(ImportRow).where(ImportRow.batch_id == draft["id"])
+    ) == 0
+    assert db_session.scalar(
+        select(func.count()).select_from(ImportBatch).where(ImportBatch.id == draft["id"])
+    ) == 0
+    audit = db_session.scalar(
+        select(AuditLog).where(
+            AuditLog.action == "import_deleted",
+            AuditLog.entity_id == str(draft["id"]),
+        )
+    )
+    assert audit is not None
+    assert audit.metadata_json["filename"] == "delete-draft.csv"
+
+    published = client.post(
+        "/api/admin/imports",
+        files={"file": ("keep-published.csv", content, "text/csv")},
+    ).json()
+    assert client.post(f"/api/admin/imports/{published['id']}/publish").status_code == 200
+    rejected = client.delete(f"/api/admin/imports/{published['id']}")
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"] == "只能删除 draft 状态的导入批次"
 
 
 def test_import_publish_and_public_dashboard(client, admin_user, monkeypatch) -> None:
