@@ -67,6 +67,19 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --bui
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm bootstrap-admin
 ```
 
+> **管理员初始化不可省略：** `ADMIN_PASSWORD` 只是 `bootstrap-admin` 的输入，
+> 普通的 `docker compose up` 不会自动创建管理员，也不会自动修改数据库中已有管理员的
+> 密码。首次部署必须执行上面的 `bootstrap-admin` 命令。如果之后修改了
+> `ADMIN_PASSWORD`，需显式重置：
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm \
+  -e ADMIN_RESET_PASSWORD=true bootstrap-admin
+```
+
+登录时使用 `ADMIN_USERNAME`，密码只填写 `.env.production` 中 `=` 后的实际值；配置值
+带引号时不要把引号复制到登录框。
+
 完整上线、备份、恢复和安全配置说明见 `docs/production-deployment.md`。
 
 ## 后台管理 UI
