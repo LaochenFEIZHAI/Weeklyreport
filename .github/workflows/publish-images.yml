@@ -1,6 +1,9 @@
 name: Verify and publish deployment images
 
 on:
+  pull_request:
+    branches:
+      - master
   push:
     branches:
       - master
@@ -63,6 +66,7 @@ jobs:
 
   publish:
     name: Publish ${{ matrix.component }} image
+    if: github.event_name != 'pull_request'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 40
