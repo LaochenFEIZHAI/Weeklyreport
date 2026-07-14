@@ -24,6 +24,9 @@ test-results
 delivery/
 storage/
 
+# Local onboarding guide (kept out of Git by project requirement)
+docs/beginner-module-development-guide.md
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
