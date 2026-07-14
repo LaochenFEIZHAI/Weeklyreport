@@ -23,6 +23,7 @@ depends_on: str | Sequence[str] | None = None
 category_enum = sa.Enum(
     "打印机故障与维护",
     "电脑硬件维修",
+    "网络故障",
     "软件与系统故障",
     "设备调配与厂商质保",
     name="category",

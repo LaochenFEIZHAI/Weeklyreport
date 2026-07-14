@@ -10,6 +10,41 @@ export type RowStatus = 'valid' | 'needs_review' | 'invalid'
 
 export type WeekVersionStatus = 'active' | 'archived'
 
+export type DepartmentSource = 'alias' | 'llm' | 'manual' | 'fallback'
+
+export interface DepartmentAliasInput {
+  alias: string
+  area_hint?: string | null
+}
+
+export interface DepartmentAliasOut {
+  id: number
+  alias: string
+  area_hint: string | null
+}
+
+export interface DepartmentOut {
+  id: number
+  canonical_name: string
+  is_active: boolean
+  is_fallback: boolean
+  aliases: DepartmentAliasOut[]
+}
+
+export interface DepartmentCreate {
+  canonical_name: string
+  is_active?: boolean
+  is_fallback?: boolean
+  aliases?: DepartmentAliasInput[]
+}
+
+export interface DepartmentPatch {
+  canonical_name?: string
+  is_active?: boolean
+  is_fallback?: boolean
+  aliases?: DepartmentAliasInput[]
+}
+
 export interface UserOut {
   id: number
   username: string
@@ -40,9 +75,13 @@ export interface ImportRowOut {
   source_row_no: number
   ticket_date: string | null
   week_key: string | null
+  department_id: number | null
   dept: string
   area: string
   desc: string
+  department_source: DepartmentSource | null
+  department_confidence: number | null
+  department_reason: string | null
   model_category: Category | null
   model_confidence: number | null
   model_reason: string | null
@@ -67,6 +106,7 @@ export interface ImportBatchOut {
 export interface ImportRowPatch {
   id: number
   ticket_date?: string | null
+  department_id?: number | null
   dept?: string | null
   area?: string | null
   desc?: string | null

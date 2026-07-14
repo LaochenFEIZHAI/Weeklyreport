@@ -1,0 +1,164 @@
+# Production Deployment
+
+This guide describes the Docker Compose production path for Weeklyreport.
+
+## Architecture
+
+Production uses one public entrypoint:
+
+- `web`: Nginx serves the built React app and reverse-proxies `/api/*` to the backend.
+- `api`: FastAPI app. It runs `alembic upgrade head` before starting Uvicorn.
+- `db`: PostgreSQL 16 with a persistent named volume.
+- `redis`: Redis 7 with append-only persistence.
+- `bootstrap-admin`: one-shot tools profile used to create or repair the first admin account.
+
+The browser should talk to the `web` origin only. The frontend production build uses `VITE_API_BASE_URL=/`, so admin cookies and public API calls stay same-origin.
+
+## First Deploy
+
+From the repository root:
+
+```bash
+cp .env.production.example .env.production
+```
+
+Edit `.env.production` before starting. At minimum set:
+
+```text
+WEB_PORT=8080
+FRONTEND_ORIGIN=http://your-host-or-domain:8080
+POSTGRES_PASSWORD=<long random password>
+JWT_SECRET=<long random secret>
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=<temporary admin password>
+```
+
+Then build and start:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+```
+
+Create the first admin user:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm bootstrap-admin
+```
+
+Open:
+
+- Public dashboard: `http://your-host-or-domain:8080/`
+- Admin login: `http://your-host-or-domain:8080/admin/login`
+
+After the first login, change the admin password through user management or rotate it with the reset procedure below.
+
+## HTTPS And Cookies
+
+If the service is exposed through HTTPS, set:
+
+```text
+FRONTEND_ORIGIN=https://your-domain
+SESSION_COOKIE_SECURE=true
+```
+
+Keep `SESSION_COOKIE_SECURE=false` only for local HTTP or an internal HTTP-only deployment. When a reverse proxy such as Caddy, Nginx, or a cloud load balancer terminates TLS, keep this app behind that proxy and expose only the HTTPS origin to users.
+
+## Admin Password Reset
+
+To reset the configured admin user's password, update `.env.production`:
+
+```text
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=<new temporary password>
+ADMIN_RESET_PASSWORD=true
+```
+
+Run:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm bootstrap-admin
+```
+
+Set `ADMIN_RESET_PASSWORD=false` again after the reset.
+
+## LLM Classification
+
+The importer works without an LLM key: rows are parsed and marked for manual review. To enable automatic classification, set:
+
+```text
+LLM_BASE_URL=https://api.openai.com/v1
+LLM_API_KEY=<api key>
+LLM_MODEL=gpt-4o-mini
+LLM_CONFIDENCE_THRESHOLD=0.75
+```
+
+The endpoint must be OpenAI-compatible and support `POST /chat/completions` with JSON responses.
+
+## Operations
+
+Check service health:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml ps
+curl -f http://localhost:${WEB_PORT:-8080}/healthz
+```
+
+View logs:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml logs -f api
+docker compose --env-file .env.production -f docker-compose.prod.yml logs -f web
+```
+
+Apply new code:
+
+```bash
+git pull
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+```
+
+The API container runs migrations on startup. For a manual migration check:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec api alembic current
+```
+
+## Backup And Restore
+
+Back up PostgreSQL:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T db \
+  pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > weeklyreport-$(date +%Y%m%d-%H%M%S).sql
+```
+
+Restore into an empty database:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec -T db \
+  psql -U "$POSTGRES_USER" "$POSTGRES_DB" < weeklyreport-backup.sql
+```
+
+Redis is used as a cache for dashboard payloads. PostgreSQL is the source of truth.
+
+## Production Checklist
+
+- `.env.production` is not committed.
+- `POSTGRES_PASSWORD`, `JWT_SECRET`, and `ADMIN_PASSWORD` are changed from examples.
+- `FRONTEND_ORIGIN` exactly matches the browser origin.
+- `SESSION_COOKIE_SECURE=true` when users access the app over HTTPS.
+- The first admin user has been bootstrapped.
+- Public dashboard and `/admin/login` both load through the web entrypoint.
+- Backups are scheduled for the PostgreSQL volume.
+
+## Local Verification
+
+Before deployment, run:
+
+```bash
+npm run build
+npm run test:backend
+npm run test:e2e
+```
+
+`npm run test:e2e` starts a temporary SQLite backend and a Vite frontend on isolated ports. It does not use the production database.

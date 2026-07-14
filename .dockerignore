@@ -1,0 +1,11 @@
+.git
+.DS_Store
+node_modules
+dist
+playwright-report
+test-results
+backend
+*.log
+.env
+.env.production
+.env*.local

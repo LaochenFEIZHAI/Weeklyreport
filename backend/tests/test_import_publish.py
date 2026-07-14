@@ -7,6 +7,11 @@ class AlwaysPrinterClassifier:
         return ClassificationResult(Category.PRINTER, 0.98, "测试分类")
 
 
+class AlwaysNetworkClassifier:
+    async def classify(self, *, desc: str, dept: str, area: str) -> ClassificationResult:
+        return ClassificationResult(Category.NETWORK, 0.98, "网络连通性问题")
+
+
 def test_import_publish_and_public_dashboard(client, admin_user, monkeypatch) -> None:
     monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysPrinterClassifier)
 
@@ -51,3 +56,135 @@ def test_import_publish_and_public_dashboard(client, admin_user, monkeypatch) ->
     weeks = client.get("/api/public/weeks")
     assert weeks.status_code == 200
     assert any(week["key"] == "2026-W27" and week["hasData"] for week in weeks.json())
+
+
+def test_network_category_can_be_published_to_dashboard(client, admin_user, monkeypatch) -> None:
+    monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysNetworkClassifier)
+
+    login = client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    )
+    assert login.status_code == 200
+
+    content = (
+        "\ufeff日期,科室,问题描述,区域\n"
+        "2026-06-29,内二科,电脑没网络，交换机端口故障，\n"
+    )
+    uploaded = client.post(
+        "/api/admin/imports",
+        files={"file": ("weekly-network.csv", content.encode("utf-8"), "text/csv")},
+    )
+    assert uploaded.status_code == 200
+    batch = uploaded.json()
+    assert batch["rows"][0]["final_category"] == "网络故障"
+
+    published = client.post(f"/api/admin/imports/{batch['id']}/publish")
+    assert published.status_code == 200
+    category_pie = published.json()["dashboard"]["charts"]["categoryPie"]
+    network_item = next(item for item in category_pie if item["category"] == "网络故障")
+    assert network_item["count"] == 1
+
+    dashboard = client.get("/api/public/dashboard", params={"weekKey": "2026-W27"})
+    assert dashboard.status_code == 200
+    assert dashboard.json()["tickets"][0]["category"] == "网络故障"
+
+
+def test_admin_uploads_plain_text_weekly_report(client, admin_user, monkeypatch) -> None:
+    monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysPrinterClassifier)
+
+    login = client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    )
+    assert login.status_code == 200
+
+    content = (
+        "6.22 内二科电脑没网络，5口交换机坏，换新的。 "
+        "体检中心卡片打印机打印不出，软件问题，升级软件即可。"
+    )
+    uploaded = client.post(
+        "/api/admin/imports",
+        files={"file": ("weekly-2026.txt", content.encode("utf-8"), "text/plain")},
+    )
+
+    assert uploaded.status_code == 200
+    batch = uploaded.json()
+    assert batch["week_key"] == "2026-W26"
+    assert batch["total_rows"] == 2
+    assert batch["rows"][0]["dept"] == "内二科"
+    assert batch["rows"][1]["dept"] == "体检中心"
+    assert batch["rows"][1]["final_category"] == "打印机故障与维护"
+
+
+def test_import_normalizes_confirmed_location_aliases_before_publish(
+    client, admin_user, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysPrinterClassifier)
+    login = client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    )
+    assert login.status_code == 200
+
+    content = (
+        "日期,科室,问题描述,区域\n"
+        "2026-06-29,急诊主任办公室,打印机不能打印,\n"
+        "2026-06-29,CT1室,显示器不显示,\n"
+        "2026-06-29,病案室,复印机卡纸,\n"
+    )
+    uploaded = client.post(
+        "/api/admin/imports",
+        files={"file": ("department-aliases.csv", content.encode("utf-8"), "text/csv")},
+    )
+    assert uploaded.status_code == 200
+    rows = uploaded.json()["rows"]
+    assert [(row["dept"], row["area"]) for row in rows] == [
+        ("急诊科", "主任办公室"),
+        ("放射科", "CT1室"),
+        ("质控科", "病案室"),
+    ]
+    assert all(row["department_source"] == "alias" for row in rows)
+    assert all(row["validation_status"] == "valid" for row in rows)
+
+    published = client.post(f"/api/admin/imports/{uploaded.json()['id']}/publish")
+    assert published.status_code == 200
+    dashboard = published.json()["dashboard"]
+    assert {item["dept"] for item in dashboard["charts"]["deptBar"]} == {
+        "急诊科",
+        "放射科",
+        "质控科",
+    }
+
+
+def test_department_rename_rebuilds_the_published_snapshot(
+    client, admin_user, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysPrinterClassifier)
+    assert client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    ).status_code == 200
+    uploaded = client.post(
+        "/api/admin/imports",
+        files={
+            "file": (
+                "rename.csv",
+                "日期,科室,问题描述\n2026-06-29,骨一科,打印机故障\n".encode(),
+                "text/csv",
+            )
+        },
+    ).json()
+    assert client.post(f"/api/admin/imports/{uploaded['id']}/publish").status_code == 200
+
+    departments = client.get("/api/admin/departments").json()
+    department = next(item for item in departments if item["canonical_name"] == "骨一科")
+    renamed = client.patch(
+        f"/api/admin/departments/{department['id']}",
+        json={"canonical_name": "骨科一科"},
+    )
+    assert renamed.status_code == 200
+
+    dashboard = client.get("/api/public/dashboard", params={"weekKey": "2026-W27"}).json()
+    assert dashboard["tickets"][0]["dept"] == "骨科一科"
+    assert dashboard["charts"]["deptBar"][0]["dept"] == "骨科一科"

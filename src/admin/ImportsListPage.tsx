@@ -110,7 +110,7 @@ export default function ImportsListPage() {
           <input
             ref={fileRef}
             type="file"
-            accept=".xlsx,.xlsm,.csv"
+            accept=".xlsx,.xlsm,.csv,.txt,.md"
             style={{ display: 'none' }}
             onChange={handleFile}
           />

@@ -5,7 +5,7 @@ description = "FastAPI backend for the desktop operations weekly report dashboar
 requires-python = ">=3.12"
 dependencies = [
   "alembic>=1.16.0",
-  "bcrypt<5",
+  "bcrypt<4.1",
   "fastapi>=0.116.0",
   "httpx>=0.28.0",
   "openpyxl>=3.1.5",
@@ -26,6 +26,7 @@ build-backend = "setuptools.build_meta"
 
 [project.scripts]
 weeklyreport-seed = "app.scripts.seed:main"
+weeklyreport-bootstrap-admin = "app.scripts.bootstrap_admin:main"
 
 [project.optional-dependencies]
 dev = [

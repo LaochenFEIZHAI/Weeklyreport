@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import html2canvas from 'html2canvas'
 import CategoryPie from './components/CategoryPie'
 import DateBar from './components/DateBar'
 import DeptBar from './components/DeptBar'
-import { categoryColors, type Ticket } from './data/tickets'
+import { categories as categoryList, categoryColors, type Ticket } from './data/tickets'
 import type { Theme } from './chartTheme'
 import { fetchDashboard, fetchWeeks, DashboardError } from './api/dashboard'
 import type { WeekOption, DashboardPayload } from './api/types'
@@ -25,13 +26,25 @@ function pickDefaultWeek(weeks: WeekOption[]): string | null {
   )
 }
 
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
 function App() {
+  const dashboardRef = useRef<HTMLDivElement>(null)
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
   const [weeks, setWeeks] = useState<WeekOption[]>([])
   const [weeksPhase, setWeeksPhase] = useState<'loading' | 'error' | 'ready'>('loading')
   const [weekKey, setWeekKey] = useState<string | null>(null)
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null)
   const [dashPhase, setDashPhase] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle')
+  const [exporting, setExporting] = useState(false)
+  const [exportErr, setExportErr] = useState('')
   const [weeksErr, setWeeksErr] = useState('')
   const [dashErr, setDashErr] = useState('')
 
@@ -117,19 +130,59 @@ function App() {
     [dashboard],
   )
   const hasData = Boolean(dashboard?.week.hasData && weekTickets.length > 0)
-  const stats = (dashboard?.categories ?? []).map((c) => ({
-    name: c.name,
-    count: c.count,
-    color: categoryColors[c.name] ?? '#64748b',
-  }))
+  const categoryCounts = weekTickets.reduce(
+    (counts, ticket) => counts.set(ticket.category, (counts.get(ticket.category) ?? 0) + 1),
+    new Map<Ticket['category'], number>(),
+  )
+  const stats = categoryList.map((name) => ({
+    name,
+    count: categoryCounts.get(name) ?? 0,
+    color: categoryColors[name],
+  })).filter((item) => item.count > 0)
 
   const subtitleWeek = dashboard?.week ?? currentWeek
   const subtitle = subtitleWeek
     ? `${subtitleWeek.key} · ${subtitleWeek.range}`
     : ''
 
+  const handleExport = async () => {
+    if (!dashboardRef.current || !hasData || exporting) return
+    setExportErr('')
+    setExporting(true)
+    try {
+      await document.fonts.ready
+      const bg = getComputedStyle(document.documentElement)
+        .getPropertyValue('--page-bg')
+        .trim() || '#ffffff'
+      const canvas = await html2canvas(dashboardRef.current, {
+        backgroundColor: bg,
+        scale: Math.min(window.devicePixelRatio || 1, 2),
+        useCORS: true,
+        onclone: (doc) => {
+          doc.querySelectorAll('[data-export-ignore]').forEach((node) => {
+            if ('style' in node) {
+              const element = node as HTMLElement
+              element.style.display = 'none'
+            }
+          })
+        },
+      })
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((value) => {
+          if (value) resolve(value)
+          else reject(new Error('Canvas export failed'))
+        }, 'image/png')
+      })
+      downloadBlob(blob, `weeklyreport-dashboard-${dashboard?.week.key ?? weekKey ?? 'current'}.png`)
+    } catch {
+      setExportErr('导出图片失败，请稍后重试')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   return (
-    <div className="dashboard">
+    <div className="dashboard" ref={dashboardRef}>
       <header className="dashboard-header">
         <div className="title-area">
           <h1>桌面运维工单看板</h1>
@@ -141,24 +194,40 @@ function App() {
                 : ' · 暂无工单数据')}
           </p>
         </div>
-        <button className="theme-toggle" onClick={toggle} aria-label="切换主题">
-          {theme === 'light' ? (
+        <div className="header-actions" data-export-ignore>
+          <button
+            className="export-btn"
+            onClick={() => void handleExport()}
+            disabled={!hasData || exporting || dashPhase !== 'ready'}
+            aria-label="导出图片"
+          >
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
               <path
                 fill="currentColor"
-                d="M21.64 13a1 1 0 0 0-1.05-.14 8.05 8.05 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Z"
+                d="M5 20h14a1 1 0 0 0 1-1v-4h-2v3H6v-3H4v4a1 1 0 0 0 1 1Zm8-16h-2v8.17L7.41 8.59 6 10l6 6 6-6-1.41-1.41L13 12.17V4Z"
               />
             </svg>
-          ) : (
-            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M12 6a6 6 0 1 0 6 6 6 6 0 0 0-6-6Zm0-3a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0V4a1 1 0 0 0-1-1Zm0 16a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1ZM4 12a1 1 0 0 0-1-1H2a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm17-1h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2ZM5.64 6.05a1 1 0 0 0-1.42 1.41l.71.71a1 1 0 0 0 1.41-1.41ZM18.36 17.95a1 1 0 0 0-1.41 1.41l.71.71a1 1 0 0 0 1.41-1.41ZM6.05 18.36a1 1 0 0 0-1.41-1.41l-.71.71a1 1 0 0 0 1.41 1.41ZM17.95 5.64a1 1 0 0 0 1.41-1.41l-.71-.71a1 1 0 0 0-1.41 1.41Z"
-              />
-            </svg>
-          )}
-          <span>{theme === 'light' ? '夜间模式' : '日间模式'}</span>
-        </button>
+            <span>{exporting ? '导出中…' : '导出图片'}</span>
+          </button>
+          <button className="theme-toggle" onClick={toggle} aria-label="切换主题">
+            {theme === 'light' ? (
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.64 13a1 1 0 0 0-1.05-.14 8.05 8.05 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Z"
+                />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M12 6a6 6 0 1 0 6 6 6 6 0 0 0-6-6Zm0-3a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0V4a1 1 0 0 0-1-1Zm0 16a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1ZM4 12a1 1 0 0 0-1-1H2a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm17-1h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2ZM5.64 6.05a1 1 0 0 0-1.42 1.41l.71.71a1 1 0 0 0 1.41-1.41ZM18.36 17.95a1 1 0 0 0-1.41 1.41l.71.71a1 1 0 0 0 1.41-1.41ZM6.05 18.36a1 1 0 0 0-1.41-1.41l-.71.71a1 1 0 0 0 1.41 1.41ZM17.95 5.64a1 1 0 0 0 1.41-1.41l-.71-.71a1 1 0 0 0-1.41 1.41Z"
+                />
+              </svg>
+            )}
+            <span>{theme === 'light' ? '夜间模式' : '日间模式'}</span>
+          </button>
+        </div>
       </header>
 
       {weeksPhase === 'loading' && (
@@ -199,7 +268,7 @@ function App() {
 
       {weeksPhase === 'ready' && weeks.length > 0 && (
         <>
-          <section className="week-switcher">
+          <section className="week-switcher" data-export-ignore>
             <button
               className="nav-btn"
               onClick={goPrev}
@@ -239,6 +308,11 @@ function App() {
               </svg>
             </button>
           </section>
+          {exportErr && (
+            <p className="export-error" role="alert" data-export-ignore>
+              {exportErr}
+            </p>
+          )}
 
           {dashPhase === 'loading' && (
             <section className="state-card">
@@ -282,7 +356,7 @@ function App() {
 
               <section className="charts-row">
                 <div className="chart-card">
-                  <h2>四大分类占比</h2>
+                  <h2>工单分类占比</h2>
                   <div className="chart-body">
                     <CategoryPie theme={theme} weekTickets={weekTickets} />
                   </div>

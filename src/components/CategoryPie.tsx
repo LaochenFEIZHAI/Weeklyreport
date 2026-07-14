@@ -9,11 +9,13 @@ interface Props {
 
 export default function CategoryPie({ theme, weekTickets }: Props) {
   const t = chartThemes[theme]
-  const data = categories.map((c) => ({
-    name: c,
-    value: weekTickets.filter((tk) => tk.category === c).length,
-    itemStyle: { color: categoryColors[c] },
-  }))
+  const data = categories
+    .map((c) => ({
+      name: c,
+      value: weekTickets.filter((tk) => tk.category === c).length,
+      itemStyle: { color: categoryColors[c] },
+    }))
+    .filter((item) => item.value > 0)
 
   const option = {
     tooltip: {
@@ -46,5 +48,5 @@ export default function CategoryPie({ theme, weekTickets }: Props) {
     ],
   }
 
-  return <ReactECharts option={option} style={{ height: '100%', width: '100%' }} />
+  return <ReactECharts option={option} notMerge style={{ height: '100%', width: '100%' }} />
 }

@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from '../router'
 import { categories } from '../data/tickets'
-import { getBatch, patchRows, publishBatch, AdminError } from '../api/admin'
-import type { Category, ImportBatchOut, ImportRowOut } from '../api/adminTypes'
+import { getBatch, listDepartments, patchRows, publishBatch, AdminError } from '../api/admin'
+import type {
+  Category,
+  DepartmentOut,
+  DepartmentSource,
+  ImportBatchOut,
+  ImportRowOut,
+} from '../api/adminTypes'
 import { useAuth } from './AdminApp'
 
 interface RowEdits {
   ticket_date: string
+  department_id: number | null
+  department_touched: boolean
   dept: string
   area: string
   desc: string
@@ -16,11 +24,20 @@ interface RowEdits {
 function rowToEdit(r: ImportRowOut): RowEdits {
   return {
     ticket_date: r.ticket_date ?? '',
+    department_id: r.department_id,
+    department_touched: false,
     dept: r.dept,
     area: r.area,
     desc: r.desc,
     final_category: r.final_category ?? '',
   }
+}
+
+const DEPARTMENT_SOURCE_LABELS: Record<DepartmentSource, string> = {
+  alias: '别名匹配',
+  llm: 'AI 识别',
+  manual: '人工确认',
+  fallback: '兜底',
 }
 
 function formatDate(s: string | null): string {
@@ -29,8 +46,9 @@ function formatDate(s: string | null): string {
 }
 
 export default function BatchDetailPage({ batchId }: { batchId: number }) {
-  const { onAuthExpired } = useAuth()
+  const { user, onAuthExpired } = useAuth()
   const [batch, setBatch] = useState<ImportBatchOut | null>(null)
+  const [departments, setDepartments] = useState<DepartmentOut[]>([])
   const [phase, setPhase] = useState<'loading' | 'error' | 'ready'>('loading')
   const [errorMsg, setErrorMsg] = useState('')
   const [edits, setEdits] = useState<Record<number, RowEdits>>({})
@@ -45,8 +63,9 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
     setPhase('loading')
     setErrorMsg('')
     try {
-      const data = await getBatch(batchId)
+      const [data, departmentIndex] = await Promise.all([getBatch(batchId), listDepartments()])
       setBatch(data)
+      setDepartments(departmentIndex)
       setEdits({})
       setPhase('ready')
     } catch (e: unknown) {
@@ -74,6 +93,8 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
       const orig = rowToEdit(r)
       return (
         ed.ticket_date !== orig.ticket_date ||
+        ed.department_id !== orig.department_id ||
+        ed.department_touched ||
         ed.dept !== orig.dept ||
         ed.area !== orig.area ||
         ed.desc !== orig.desc ||
@@ -82,6 +103,13 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [batch, edits])
+
+  const activeDepartments = useMemo(
+    () => departments.filter((department) => department.is_active),
+    [departments],
+  )
+
+  const canEditBatch = batch?.status === 'draft' && user?.role !== 'viewer'
 
   const canPublish = useMemo(() => {
     if (!batch || batch.status !== 'draft') return { ok: false, reason: '只有草稿批次可以发布' }
@@ -112,10 +140,14 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
     try {
       const rows = dirtyRows.map((r) => {
         const ed = edits[r.id]
+        const departmentChanged =
+          ed.department_touched || ed.department_id !== r.department_id
         return {
           id: r.id,
           ticket_date: ed.ticket_date || null,
-          dept: ed.dept,
+          ...(departmentChanged
+            ? { department_id: ed.department_id, dept: ed.dept }
+            : {}),
           area: ed.area,
           desc: ed.desc,
           final_category: (ed.final_category || null) as Category | null,
@@ -218,7 +250,7 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
         </div>
       )}
 
-      {batch.status === 'draft' && (
+      {canEditBatch && (
         <div className="toolbar">
           <button
             className="btn btn--sm"
@@ -251,6 +283,7 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
                 <th>#</th>
                 <th>日期</th>
                 <th>科室</th>
+                <th>科室识别</th>
                 <th>区域</th>
                 <th>描述</th>
                 <th>模型分类</th>
@@ -263,7 +296,17 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
             <tbody>
               {batch.rows.map((r) => {
                 const ed = getEdit(r)
-                const editable = batch.status === 'draft'
+                const editable = canEditBatch
+                const selectedDepartment = departments.find(
+                  (department) => department.id === ed.department_id,
+                )
+                const sourceLabel = r.department_source
+                  ? DEPARTMENT_SOURCE_LABELS[r.department_source]
+                  : '未识别'
+                const departmentNeedsReview =
+                  !r.department_id ||
+                  r.department_source === 'fallback' ||
+                  (r.department_source === 'llm' && (r.department_confidence ?? 0) < 0.75)
                 return (
                   <tr key={r.id}>
                     <td className="cell-mono">{r.source_row_no}</td>
@@ -276,12 +319,70 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
                       />
                     </td>
                     <td className="editable">
-                      <input
-                        className="input"
-                        value={ed.dept}
-                        disabled={!editable}
-                        onChange={(e) => updateEdit(r, { dept: e.target.value })}
-                      />
+                      <div className="department-select-cell">
+                        <select
+                          className="select"
+                          value={ed.department_id ?? ''}
+                          disabled={!editable}
+                          onChange={(event) => {
+                            const departmentId = Number(event.target.value)
+                            const department = activeDepartments.find(
+                              (item) => item.id === departmentId,
+                            )
+                            if (!department) return
+                            updateEdit(r, {
+                              department_id: department.id,
+                              department_touched: true,
+                              dept: department.canonical_name,
+                            })
+                          }}
+                        >
+                          <option value="" disabled>
+                            {r.dept ? `请选择（当前：${r.dept}）` : '请选择科室'}
+                          </option>
+                          {selectedDepartment && !selectedDepartment.is_active && (
+                            <option value={selectedDepartment.id} disabled>
+                              {selectedDepartment.canonical_name}（已停用）
+                            </option>
+                          )}
+                          {activeDepartments.map((department) => (
+                            <option key={department.id} value={department.id}>
+                              {department.canonical_name}
+                            </option>
+                          ))}
+                        </select>
+                        {editable &&
+                          departmentNeedsReview &&
+                          !ed.department_touched && (
+                            <button
+                              className="btn btn--sm btn--ghost"
+                              type="button"
+                              disabled={!ed.department_id}
+                              onClick={() => updateEdit(r, { department_touched: true })}
+                            >
+                              确认
+                            </button>
+                          )}
+                      </div>
+                    </td>
+                    <td className="department-resolution-cell">
+                      <div>
+                        <span
+                          className={`badge badge--department-${ed.department_touched ? 'manual' : r.department_source ?? 'none'}`}
+                        >
+                          {ed.department_touched ? '人工待保存' : sourceLabel}
+                        </span>
+                        <span className="cell-mono">
+                          {ed.department_touched
+                            ? '1.00'
+                            : r.department_confidence != null
+                              ? r.department_confidence.toFixed(2)
+                              : '—'}
+                        </span>
+                      </div>
+                      <small>
+                        {ed.department_touched ? '人工确认' : r.department_reason ?? '无识别说明'}
+                      </small>
                     </td>
                     <td className="editable">
                       <input

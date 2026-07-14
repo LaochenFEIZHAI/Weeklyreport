@@ -4,6 +4,7 @@ from enum import StrEnum
 class Category(StrEnum):
     PRINTER = "打印机故障与维护"
     HARDWARE = "电脑硬件维修"
+    NETWORK = "网络故障"
     SOFTWARE = "软件与系统故障"
     DEVICE = "设备调配与厂商质保"
 
@@ -11,6 +12,7 @@ class Category(StrEnum):
 CATEGORIES: tuple[Category, ...] = (
     Category.PRINTER,
     Category.HARDWARE,
+    Category.NETWORK,
     Category.SOFTWARE,
     Category.DEVICE,
 )
@@ -34,10 +36,16 @@ class RowStatus(StrEnum):
     INVALID = "invalid"
 
 
+class DepartmentSource(StrEnum):
+    ALIAS = "alias"
+    LLM = "llm"
+    MANUAL = "manual"
+    FALLBACK = "fallback"
+
+
 class WeekVersionStatus(StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
 
 
 AREA_EMPTY = "—"
-

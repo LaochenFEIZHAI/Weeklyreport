@@ -13,17 +13,30 @@ from fastapi import (
     status,
 )
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_roles
-from app.constants import Category, ImportStatus, Role, RowStatus, WeekVersionStatus
+from app.constants import DepartmentSource, ImportStatus, Role, RowStatus, WeekVersionStatus
 from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.session import get_db
-from app.models import AuditLog, ImportBatch, ImportRow, Ticket, User, WeekVersion
+from app.models import (
+    AuditLog,
+    Department,
+    DepartmentAlias,
+    ImportBatch,
+    ImportRow,
+    Ticket,
+    User,
+    WeekVersion,
+)
 from app.schemas import (
     AuditLogOut,
+    DepartmentAliasInput,
+    DepartmentCreate,
+    DepartmentOut,
+    DepartmentPatch,
     ImportBatchOut,
     ImportRowsPatchRequest,
     LoginRequest,
@@ -33,6 +46,12 @@ from app.schemas import (
     WeekVersionOut,
 )
 from app.services.audit import write_audit
+from app.services.departments import (
+    DepartmentResolver,
+    ensure_department_index,
+    find_department_by_text,
+    normalize_department_alias,
+)
 from app.services.importer import (
     ImportValidationError,
     make_template_csv,
@@ -40,7 +59,7 @@ from app.services.importer import (
     normalize_area,
     parse_import_file,
 )
-from app.services.snapshots import persist_snapshot
+from app.services.snapshots import persist_snapshot, rebuild_snapshots
 from app.services.week import date_label, week_key_from_date
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -48,6 +67,58 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 def serialize_batch(batch: ImportBatch) -> ImportBatchOut:
     return ImportBatchOut.model_validate(batch)
+
+
+def _load_department(db: Session, department_id: int) -> Department | None:
+    return db.scalar(
+        select(Department)
+        .options(selectinload(Department.aliases))
+        .where(Department.id == department_id)
+    )
+
+
+def _replace_department_aliases(
+    db: Session,
+    department: Department,
+    aliases: list[DepartmentAliasInput],
+) -> None:
+    requested: dict[str, DepartmentAliasInput] = {}
+    canonical = DepartmentAliasInput(alias=department.canonical_name)
+    for item in [*aliases, canonical]:
+        normalized = normalize_department_alias(item.alias)
+        if not normalized:
+            raise HTTPException(status_code=422, detail="科室别名不能为空")
+        requested[normalized] = DepartmentAliasInput(
+            alias=item.alias.strip(),
+            area_hint=(item.area_hint or "").strip() or None,
+        )
+
+    conflicts = db.scalars(
+        select(DepartmentAlias).where(
+            DepartmentAlias.normalized_alias.in_(requested),
+            DepartmentAlias.department_id != department.id,
+        )
+    ).all()
+    if conflicts:
+        raise HTTPException(status_code=409, detail=f"科室别名已存在：{conflicts[0].alias}")
+
+    existing = {alias.normalized_alias: alias for alias in department.aliases}
+    for normalized, item in requested.items():
+        alias = existing.pop(normalized, None)
+        if alias is None:
+            department.aliases.append(
+                DepartmentAlias(
+                    alias=item.alias,
+                    normalized_alias=normalized,
+                    area_hint=item.area_hint,
+                )
+            )
+        else:
+            alias.alias = item.alias
+            alias.area_hint = item.area_hint
+    for alias in existing.values():
+        db.delete(alias)
+    db.flush()
 
 
 @router.post("/auth/login", response_model=UserOut)
@@ -80,6 +151,7 @@ def login(
         token,
         httponly=True,
         samesite="lax",
+        secure=settings.session_cookie_secure,
         max_age=settings.jwt_expire_minutes * 60,
     )
     write_audit(
@@ -101,7 +173,13 @@ def logout(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, bool]:
-    response.delete_cookie(get_settings().session_cookie_name)
+    settings = get_settings()
+    response.delete_cookie(
+        settings.session_cookie_name,
+        httponly=True,
+        samesite="lax",
+        secure=settings.session_cookie_secure,
+    )
     write_audit(
         db,
         actor=user,
@@ -117,6 +195,136 @@ def logout(
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)) -> User:
     return user
+
+
+@router.get("/departments", response_model=list[DepartmentOut])
+def list_departments(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles(Role.ADMIN, Role.EDITOR, Role.VIEWER)),
+) -> list[Department]:
+    ensure_department_index(db)
+    db.commit()
+    return db.scalars(
+        select(Department)
+        .options(selectinload(Department.aliases))
+        .order_by(Department.is_fallback, Department.canonical_name)
+    ).all()
+
+
+@router.post("/departments", response_model=DepartmentOut)
+def create_department(
+    payload: DepartmentCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(Role.ADMIN)),
+) -> Department:
+    canonical_name = payload.canonical_name.strip()
+    if db.scalar(select(Department).where(Department.canonical_name == canonical_name)):
+        raise HTTPException(status_code=409, detail="规范科室名已存在")
+    if payload.is_fallback and db.scalar(
+        select(Department).where(Department.is_fallback.is_(True))
+    ):
+        raise HTTPException(status_code=409, detail="只能存在一个未分类科室")
+
+    department = Department(
+        canonical_name=canonical_name,
+        is_active=payload.is_active,
+        is_fallback=payload.is_fallback,
+    )
+    db.add(department)
+    db.flush()
+    _replace_department_aliases(db, department, payload.aliases)
+    write_audit(
+        db,
+        actor=user,
+        action="department_created",
+        entity_type="department",
+        entity_id=department.id,
+        metadata={"canonicalName": department.canonical_name},
+        request=request,
+    )
+    db.commit()
+    return _load_department(db, department.id)
+
+
+@router.patch("/departments/{department_id}", response_model=DepartmentOut)
+def patch_department(
+    department_id: int,
+    payload: DepartmentPatch,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(Role.ADMIN)),
+) -> Department:
+    department = _load_department(db, department_id)
+    if department is None:
+        raise HTTPException(status_code=404, detail="科室不存在")
+    if department.is_fallback and payload.is_fallback is False:
+        raise HTTPException(status_code=400, detail="不能取消系统未分类科室")
+    if department.is_fallback and payload.is_active is False:
+        raise HTTPException(status_code=400, detail="不能停用系统未分类科室")
+    if (
+        department.is_fallback
+        and payload.canonical_name is not None
+        and payload.canonical_name.strip() != department.canonical_name
+    ):
+        raise HTTPException(status_code=400, detail="不能重命名系统未分类科室")
+    if payload.is_fallback and not department.is_fallback:
+        raise HTTPException(status_code=400, detail="不能更换系统未分类科室")
+
+    old_name = department.canonical_name
+    if payload.canonical_name is not None:
+        canonical_name = payload.canonical_name.strip()
+        duplicate = db.scalar(
+            select(Department).where(
+                Department.canonical_name == canonical_name,
+                Department.id != department.id,
+            )
+        )
+        if duplicate:
+            raise HTTPException(status_code=409, detail="规范科室名已存在")
+        department.canonical_name = canonical_name
+    if payload.is_active is not None:
+        department.is_active = payload.is_active
+    if payload.aliases is not None or department.canonical_name != old_name:
+        aliases = payload.aliases
+        if aliases is None:
+            aliases = [
+                DepartmentAliasInput(alias=alias.alias, area_hint=alias.area_hint)
+                for alias in department.aliases
+            ]
+        _replace_department_aliases(db, department, aliases)
+
+    rebuilt = 0
+    if department.canonical_name != old_name:
+        db.execute(
+            update(ImportRow)
+            .where(ImportRow.department_id == department.id)
+            .values(dept=department.canonical_name)
+        )
+        db.execute(
+            update(Ticket)
+            .where(Ticket.department_id == department.id)
+            .values(dept=department.canonical_name)
+        )
+        db.flush()
+        rebuilt = rebuild_snapshots(db, department_id=department.id)
+
+    write_audit(
+        db,
+        actor=user,
+        action="department_updated",
+        entity_type="department",
+        entity_id=department.id,
+        metadata={
+            "oldName": old_name,
+            "canonicalName": department.canonical_name,
+            "isActive": department.is_active,
+            "rebuiltSnapshots": rebuilt,
+        },
+        request=request,
+    )
+    db.commit()
+    return _load_department(db, department.id)
 
 
 @router.get("/import-template")
@@ -144,8 +352,13 @@ async def create_import(
     user: User = Depends(require_roles(Role.ADMIN, Role.EDITOR)),
 ) -> ImportBatchOut:
     content = await file.read()
+    ensure_department_index(db)
     try:
-        parsed = await parse_import_file(filename=file.filename or "upload", content=content)
+        parsed = await parse_import_file(
+            filename=file.filename or "upload",
+            content=content,
+            department_resolver=DepartmentResolver(db),
+        )
     except ImportValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -167,9 +380,13 @@ async def create_import(
                 source_row_no=row.source_row_no,
                 ticket_date=row.ticket_date,
                 week_key=row.week_key,
+                department_id=row.department_id,
                 dept=row.dept,
                 area=row.area,
                 desc=row.desc,
+                department_source=row.department_source,
+                department_confidence=row.department_confidence,
+                department_reason=row.department_reason,
                 model_category=row.model_category,
                 model_confidence=row.model_confidence,
                 model_reason=row.model_reason,
@@ -260,8 +477,23 @@ def patch_import_rows(
         if patch.ticket_date is not None:
             row.ticket_date = patch.ticket_date
             row.week_key = week_key_from_date(patch.ticket_date)
-        if patch.dept is not None:
-            row.dept = patch.dept.strip()
+        selected_department = None
+        if patch.department_id is not None:
+            selected_department = db.get(Department, patch.department_id)
+            if selected_department is None:
+                raise HTTPException(status_code=404, detail=f"科室不存在：{patch.department_id}")
+            if not selected_department.is_active:
+                raise HTTPException(status_code=400, detail=f"科室已停用：{selected_department.canonical_name}")
+        elif patch.dept is not None:
+            selected_department = find_department_by_text(db, patch.dept)
+            if selected_department is None:
+                raise HTTPException(status_code=400, detail=f"科室不在有效索引中：{patch.dept}")
+        if selected_department is not None:
+            row.department_id = selected_department.id
+            row.dept = selected_department.canonical_name
+            row.department_source = DepartmentSource.MANUAL
+            row.department_confidence = 1.0
+            row.department_reason = "人工确认"
         if patch.area is not None:
             row.area = normalize_area(patch.area)
         if patch.desc is not None:
@@ -270,18 +502,26 @@ def patch_import_rows(
             row.final_category = patch.final_category
 
         errors: list[str] = []
+        review_errors: list[str] = []
         if row.ticket_date is None:
             errors.append("日期必须为 YYYY-MM-DD")
         if row.week_key != batch.week_key:
             errors.append("修正后的日期不能跨周")
-        if not row.dept:
+        if not row.department_id or not row.dept:
             errors.append("科室不能为空")
+        elif row.department_source == DepartmentSource.FALLBACK:
+            review_errors.append("科室识别需要人工确认")
         if not row.desc:
             errors.append("问题描述不能为空")
         if not row.final_category:
             errors.append("分类不能为空")
-        row.validation_errors = errors
-        row.validation_status = RowStatus.INVALID if errors else RowStatus.VALID
+        row.validation_errors = [*errors, *review_errors]
+        if errors:
+            row.validation_status = RowStatus.INVALID
+        elif review_errors:
+            row.validation_status = RowStatus.NEEDS_REVIEW
+        else:
+            row.validation_status = RowStatus.VALID
 
     batch.error_count = sum(row.validation_status != RowStatus.VALID for row in batch.rows)
     write_audit(
@@ -317,7 +557,9 @@ def publish_import(
     invalid_rows = [
         row
         for row in batch.rows
-        if row.validation_status != RowStatus.VALID or not row.final_category
+        if row.validation_status != RowStatus.VALID
+        or not row.final_category
+        or not row.department_id
     ]
     if invalid_rows:
         raise HTTPException(
@@ -363,6 +605,7 @@ def publish_import(
                 source_row_no=row.source_row_no,
                 ticket_date=row.ticket_date,
                 date_label=date_label(row.ticket_date),
+                department_id=row.department_id,
                 dept=row.dept,
                 area=row.area,
                 category=row.final_category,

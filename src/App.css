@@ -30,7 +30,16 @@
   font-size: 15px;
 }
 
-.theme-toggle {
+.header-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.theme-toggle,
+.export-btn {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -47,16 +56,31 @@
   transition: border-color 0.2s, transform 0.1s;
 }
 
-.theme-toggle:hover {
+.theme-toggle:hover,
+.export-btn:hover:not(:disabled) {
   border-color: var(--accent-border);
 }
 
-.theme-toggle:active {
+.theme-toggle:active,
+.export-btn:active:not(:disabled) {
   transform: scale(0.96);
 }
 
-.theme-toggle svg {
+.theme-toggle:disabled,
+.export-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.theme-toggle svg,
+.export-btn svg {
   flex-shrink: 0;
+}
+
+.export-error {
+  margin: -12px 0 18px;
+  color: #dc2626;
+  font-size: 13px;
 }
 
 .week-switcher {

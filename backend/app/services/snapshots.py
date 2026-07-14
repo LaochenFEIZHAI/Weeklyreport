@@ -133,9 +133,26 @@ def persist_snapshot(db: Session, week_version: WeekVersion) -> dict[str, Any]:
             payload_json=payload,
         )
         db.add(snapshot)
-    DashboardCache().set_json(dashboard_cache_key(week_version.week_key), payload)
-    DashboardCache().delete(weeks_cache_key())
+    cache = DashboardCache()
+    if week_version.status == WeekVersionStatus.ACTIVE:
+        cache.set_json(dashboard_cache_key(week_version.week_key), payload)
+    cache.delete(weeks_cache_key())
     return payload
+
+
+def rebuild_snapshots(db: Session, *, department_id: int | None = None) -> int:
+    statement = select(WeekVersion).join(Ticket)
+    if department_id is not None:
+        statement = statement.where(Ticket.department_id == department_id)
+    versions = db.scalars(statement.distinct().order_by(WeekVersion.id)).all()
+    cache = DashboardCache()
+    cache.delete(
+        weeks_cache_key(),
+        *(dashboard_cache_key(version.week_key) for version in versions),
+    )
+    for version in versions:
+        persist_snapshot(db, version)
+    return len(versions)
 
 
 def get_active_week_version(db: Session, week_key: str) -> WeekVersion | None:
@@ -144,4 +161,3 @@ def get_active_week_version(db: Session, week_key: str) -> WeekVersion | None:
             WeekVersion.week_key == week_key, WeekVersion.status == WeekVersionStatus.ACTIVE
         )
     )
-

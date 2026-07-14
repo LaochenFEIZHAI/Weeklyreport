@@ -17,7 +17,10 @@ export default function DeptBar({ theme, weekTickets }: Props) {
     .sort((a, b) => a.total - b.total)
     .map((d) => d.name)
 
-  const series = categories.map((c) => ({
+  const activeCategories = categories.filter((c) =>
+    weekTickets.some((tk) => tk.category === c),
+  )
+  const series = activeCategories.map((c) => ({
     name: c,
     type: 'bar',
     stack: 'total',
@@ -77,5 +80,5 @@ export default function DeptBar({ theme, weekTickets }: Props) {
     series,
   }
 
-  return <ReactECharts option={option} style={{ height: '100%', width: '100%' }} />
+  return <ReactECharts option={option} notMerge style={{ height: '100%', width: '100%' }} />
 }

@@ -9,6 +9,7 @@ import BatchDetailPage from './BatchDetailPage'
 import VersionsPage from './VersionsPage'
 import AuditPage from './AuditPage'
 import UsersPage from './UsersPage'
+import DepartmentsPage from './DepartmentsPage'
 import './Admin.css'
 
 interface AuthCtx {
@@ -29,6 +30,7 @@ export function useAuth(): AuthCtx {
 
 const NAV_ITEMS = [
   { path: '/admin/imports', label: '导入' },
+  { path: '/admin/departments', label: '科室索引' },
   { path: '/admin/versions', label: '版本' },
   { path: '/admin/audit', label: '审计' },
 ]
@@ -205,6 +207,8 @@ export default function AdminApp() {
   } else if (/^\/admin\/imports\/\d+$/.test(pathname)) {
     const id = parseInt(pathname.split('/').pop() ?? '0', 10)
     content = <BatchDetailPage batchId={id} />
+  } else if (pathname === '/admin/departments') {
+    content = <DepartmentsPage />
   } else if (pathname === '/admin/versions') {
     content = <VersionsPage />
   } else if (pathname === '/admin/audit') {

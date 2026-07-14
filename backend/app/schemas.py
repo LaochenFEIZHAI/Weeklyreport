@@ -3,7 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.constants import Category, ImportStatus, Role, RowStatus, WeekVersionStatus
+from app.constants import Category, DepartmentSource, ImportStatus, Role, RowStatus, WeekVersionStatus
 
 
 class LoginRequest(BaseModel):
@@ -33,14 +33,55 @@ class UserPatch(BaseModel):
     is_active: bool | None = None
 
 
+class DepartmentAliasInput(BaseModel):
+    alias: str = Field(min_length=1, max_length=120)
+    area_hint: str | None = Field(default=None, max_length=120)
+
+
+class DepartmentAliasOut(BaseModel):
+    id: int
+    alias: str
+    area_hint: str | None
+
+    model_config = {"from_attributes": True}
+
+
+class DepartmentCreate(BaseModel):
+    canonical_name: str = Field(min_length=1, max_length=120)
+    is_active: bool = True
+    is_fallback: bool = False
+    aliases: list[DepartmentAliasInput] = Field(default_factory=list)
+
+
+class DepartmentPatch(BaseModel):
+    canonical_name: str | None = Field(default=None, min_length=1, max_length=120)
+    is_active: bool | None = None
+    is_fallback: bool | None = None
+    aliases: list[DepartmentAliasInput] | None = None
+
+
+class DepartmentOut(BaseModel):
+    id: int
+    canonical_name: str
+    is_active: bool
+    is_fallback: bool
+    aliases: list[DepartmentAliasOut] = Field(default_factory=list)
+
+    model_config = {"from_attributes": True}
+
+
 class ImportRowOut(BaseModel):
     id: int
     source_row_no: int
     ticket_date: date | None
     week_key: str | None
+    department_id: int | None
     dept: str
     area: str
     desc: str
+    department_source: DepartmentSource | None
+    department_confidence: float | None
+    department_reason: str | None
     model_category: Category | None
     model_confidence: float | None
     model_reason: str | None
@@ -69,6 +110,7 @@ class ImportBatchOut(BaseModel):
 class ImportRowPatch(BaseModel):
     id: int
     ticket_date: date | None = None
+    department_id: int | None = None
     dept: str | None = None
     area: str | None = None
     desc: str | None = None

@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     jwt_secret: str = Field(default="change-me-before-production", min_length=12)
     jwt_expire_minutes: int = 720
     session_cookie_name: str = "weeklyreport_session"
+    session_cookie_secure: bool = False
 
     llm_base_url: AnyHttpUrl | None = None
     llm_api_key: str | None = None

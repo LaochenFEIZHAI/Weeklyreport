@@ -1,6 +1,9 @@
 import type {
   AuditLogOut,
   Category,
+  DepartmentCreate,
+  DepartmentOut,
+  DepartmentPatch,
   ImportBatchOut,
   ImportRowsPatchRequest,
   ImportStatus,
@@ -34,6 +37,24 @@ const API_BASE = (
   import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 ).replace(/\/$/, '')
 
+function formatErrorDetail(detail: unknown): string | undefined {
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) {
+    const lines = detail
+      .map((item) => {
+        if (!item || typeof item !== 'object') return null
+        const err = item as { loc?: unknown; msg?: unknown }
+        const loc = Array.isArray(err.loc) ? err.loc.join('.') : undefined
+        const msg = typeof err.msg === 'string' ? err.msg : undefined
+        if (loc && msg) return `${loc}: ${msg}`
+        return msg ?? null
+      })
+      .filter(Boolean)
+    return lines.length > 0 ? lines.join('; ') : undefined
+  }
+  return undefined
+}
+
 async function adminFetch<T>(path: string, opts?: RequestInit): Promise<T> {
   let res: Response
   try {
@@ -58,7 +79,7 @@ async function adminFetch<T>(path: string, opts?: RequestInit): Promise<T> {
   let detail: string | undefined
   try {
     const body = await res.json()
-    detail = body?.detail
+    detail = formatErrorDetail(body?.detail)
   } catch {
     detail = undefined
   }
@@ -82,7 +103,7 @@ async function adminFetchBlob(path: string): Promise<Blob> {
   let detail: string | undefined
   try {
     const body = await res.json()
-    detail = body?.detail
+    detail = formatErrorDetail(body?.detail)
   } catch {
     detail = undefined
   }
@@ -102,6 +123,24 @@ export function logout(): Promise<{ ok: boolean }> {
 
 export function fetchMe(): Promise<UserOut> {
   return adminFetch<UserOut>('/api/admin/me')
+}
+
+export function listDepartments(): Promise<DepartmentOut[]> {
+  return adminFetch<DepartmentOut[]>('/api/admin/departments')
+}
+
+export function createDepartment(body: DepartmentCreate): Promise<DepartmentOut> {
+  return adminFetch<DepartmentOut>('/api/admin/departments', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+export function patchDepartment(id: number, body: DepartmentPatch): Promise<DepartmentOut> {
+  return adminFetch<DepartmentOut>(`/api/admin/departments/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  })
 }
 
 export function downloadTemplate(format: 'xlsx' | 'csv' = 'xlsx'): Promise<Blob> {

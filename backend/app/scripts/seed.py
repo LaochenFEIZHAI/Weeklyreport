@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.security import hash_password
 from app.db.session import SessionLocal
 from app.models import ImportBatch, ImportRow, Ticket, User, WeekVersion
+from app.scripts.normalize_departments import normalize_department_data
 from app.services.snapshots import persist_snapshot
 from app.services.week import date_label
 
@@ -159,7 +160,7 @@ def seed_demo_week(db: Session, admin: User) -> WeekVersion:
 def seed_database(db: Session) -> dict[str, object]:
     admin = ensure_admin(db)
     version = seed_demo_week(db, admin)
-    db.commit()
+    normalize_department_data(db)
     return {
         "admin_username": admin.username,
         "demo_week_key": version.week_key,

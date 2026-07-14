@@ -14,7 +14,10 @@ export default function DateBar({ theme, weekTickets, weekDates }: Props) {
   const activeDates = weekDates.filter(
     (d) => weekTickets.some((tk) => tk.date === d),
   )
-  const series = categories.map((c) => ({
+  const activeCategories = categories.filter((c) =>
+    weekTickets.some((tk) => tk.category === c),
+  )
+  const series = activeCategories.map((c) => ({
     name: c,
     type: 'bar',
     stack: 'total',
@@ -55,5 +58,5 @@ export default function DateBar({ theme, weekTickets, weekDates }: Props) {
     series,
   }
 
-  return <ReactECharts option={option} style={{ height: '100%', width: '100%' }} />
+  return <ReactECharts option={option} notMerge style={{ height: '100%', width: '100%' }} />
 }

@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
-from app.constants import Category, ImportStatus, Role, RowStatus, WeekVersionStatus
+from app.constants import Category, DepartmentSource, ImportStatus, Role, RowStatus, WeekVersionStatus
 from app.db.base import Base
 
 
@@ -41,6 +41,40 @@ class User(Base):
     )
 
 
+class Department(Base):
+    __tablename__ = "departments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    canonical_name: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_fallback: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    aliases: Mapped[list["DepartmentAlias"]] = relationship(
+        back_populates="department", cascade="all, delete-orphan", order_by="DepartmentAlias.alias"
+    )
+    import_rows: Mapped[list["ImportRow"]] = relationship(back_populates="department")
+    tickets: Mapped[list["Ticket"]] = relationship(back_populates="department")
+
+
+class DepartmentAlias(Base):
+    __tablename__ = "department_aliases"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    department_id: Mapped[int] = mapped_column(
+        ForeignKey("departments.id", ondelete="CASCADE"), index=True
+    )
+    alias: Mapped[str] = mapped_column(String(120))
+    normalized_alias: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    area_hint: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    department: Mapped[Department] = relationship(back_populates="aliases")
+
+
 class ImportBatch(Base):
     __tablename__ = "import_batches"
 
@@ -69,9 +103,15 @@ class ImportRow(Base):
     source_row_no: Mapped[int] = mapped_column(Integer)
     ticket_date: Mapped[date | None] = mapped_column(Date)
     week_key: Mapped[str | None] = mapped_column(String(10), index=True)
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), index=True)
     dept: Mapped[str] = mapped_column(String(120), default="")
     area: Mapped[str] = mapped_column(String(120), default="—")
     desc: Mapped[str] = mapped_column(Text, default="")
+    department_source: Mapped[DepartmentSource | None] = enum_column(
+        DepartmentSource, nullable=True
+    )
+    department_confidence: Mapped[float | None] = mapped_column(Float)
+    department_reason: Mapped[str | None] = mapped_column(Text)
     model_category: Mapped[Category | None] = enum_column(Category, nullable=True)
     model_confidence: Mapped[float | None] = mapped_column(Float)
     model_reason: Mapped[str | None] = mapped_column(Text)
@@ -82,6 +122,7 @@ class ImportRow(Base):
     validation_errors: Mapped[Any] = json_column(default=list)
 
     batch: Mapped[ImportBatch] = relationship(back_populates="rows")
+    department: Mapped[Department | None] = relationship(back_populates="import_rows")
 
 
 class WeekVersion(Base):
@@ -110,12 +151,14 @@ class Ticket(Base):
     source_row_no: Mapped[int | None] = mapped_column(Integer)
     ticket_date: Mapped[date] = mapped_column(Date, index=True)
     date_label: Mapped[str] = mapped_column(String(8))
+    department_id: Mapped[int | None] = mapped_column(ForeignKey("departments.id"), index=True)
     dept: Mapped[str] = mapped_column(String(120), index=True)
     area: Mapped[str] = mapped_column(String(120), default="—")
     category: Mapped[Category] = enum_column(Category, nullable=False, index=True)
     desc: Mapped[str] = mapped_column(Text)
 
     week_version: Mapped[WeekVersion] = relationship(back_populates="tickets")
+    department: Mapped[Department | None] = relationship(back_populates="tickets")
 
 
 class DashboardSnapshot(Base):

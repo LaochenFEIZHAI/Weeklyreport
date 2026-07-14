@@ -12,10 +12,16 @@ dist
 dist-ssr
 *.local
 .env
+.env.production
 .venv
 __pycache__
 *.py[cod]
 *.egg-info/
+
+playwright-report
+test-results
+.playwright-mcp/
+delivery/
 
 # Editor directories and files
 .vscode/*

@@ -1,6 +1,7 @@
 export type Category =
   | '打印机故障与维护'
   | '电脑硬件维修'
+  | '网络故障'
   | '软件与系统故障'
   | '设备调配与厂商质保'
 
@@ -17,6 +18,7 @@ export interface Ticket {
 export const categories: Category[] = [
   '打印机故障与维护',
   '电脑硬件维修',
+  '网络故障',
   '软件与系统故障',
   '设备调配与厂商质保',
 ]
@@ -24,6 +26,7 @@ export const categories: Category[] = [
 export const categoryColors: Record<Category, string> = {
   打印机故障与维护: '#3b82f6',
   电脑硬件维修: '#10b981',
+  网络故障: '#06b6d4',
   软件与系统故障: '#f59e0b',
   设备调配与厂商质保: '#ef4444',
 }
