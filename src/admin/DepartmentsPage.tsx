@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   AdminError,
   createDepartment,
@@ -7,6 +7,7 @@ import {
 } from '../api/admin'
 import type { DepartmentAliasInput, DepartmentOut } from '../api/adminTypes'
 import { useAuth } from './AdminApp'
+import PageHeader from './PageHeader'
 
 interface AliasDraft {
   alias: string
@@ -52,6 +53,24 @@ export default function DepartmentsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [newDepartment, setNewDepartment] = useState<DepartmentDraft>(emptyDraft)
   const [creating, setCreating] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive' | 'fallback'>('all')
+
+  const filteredDepartments = useMemo(() => {
+    const query = searchQuery.trim().toLocaleLowerCase()
+    return departments.filter((department) => {
+      const matchesQuery =
+        !query ||
+        department.canonical_name.toLocaleLowerCase().includes(query) ||
+        department.aliases.some((alias) => alias.alias.toLocaleLowerCase().includes(query))
+      const matchesStatus =
+        statusFilter === 'all' ||
+        (statusFilter === 'active' && department.is_active && !department.is_fallback) ||
+        (statusFilter === 'inactive' && !department.is_active) ||
+        (statusFilter === 'fallback' && department.is_fallback)
+      return matchesQuery && matchesStatus
+    })
+  }, [departments, searchQuery, statusFilter])
 
   const load = useCallback(async () => {
     setPhase('loading')
@@ -170,35 +189,77 @@ export default function DepartmentsPage() {
 
   return (
     <>
-      <div className="toolbar department-toolbar">
-        <div>
-          <h2 className="section-title">科室索引</h2>
-        </div>
-        <div className="toolbar-section">
-          <span className="cell-mono">共 {departments.length} 个科室</span>
-          <button className="btn btn--sm" onClick={() => void load()}>
-            刷新
-          </button>
-          {canEdit && (
-            <button
-              className="btn btn--sm btn--primary"
-              onClick={() => {
-                setShowCreate((value) => !value)
-                setMessage(null)
-              }}
-            >
-              {showCreate ? '取消新建' : '新建科室'}
+      <PageHeader
+        title="科室索引"
+        caption="维护规范科室、自然别名和区域提示。停用科室仍保留历史数据，兜底科室不可删除。"
+        actions={
+          <>
+            <button className="btn btn--sm" onClick={() => void load()}>
+              刷新
             </button>
-          )}
+            {canEdit && (
+              <button
+                className="btn btn--sm btn--primary"
+                onClick={() => {
+                  setShowCreate((value) => !value)
+                  setMessage(null)
+                }}
+              >
+                {showCreate ? '取消新建' : '新建科室'}
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="control-panel">
+        <div className="department-filters">
+          <div className="field-inline">
+            <label htmlFor="department-search">搜索科室或别名</label>
+            <input
+              id="department-search"
+              className="input"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="输入规范名或别名"
+            />
+          </div>
+          <div className="field-inline">
+            <label htmlFor="department-status-filter">状态</label>
+            <select
+              id="department-status-filter"
+              className="select"
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+            >
+              <option value="all">全部状态</option>
+              <option value="active">已启用</option>
+              <option value="inactive">已停用</option>
+              <option value="fallback">兜底科室</option>
+            </select>
+          </div>
         </div>
+        <span className="page-caption">
+          显示 {filteredDepartments.length} / {departments.length} 个科室
+        </span>
       </div>
 
-      {message && <div className={`inline-msg inline-msg--${message.type}`}>{message.text}</div>}
+      {message && (
+        <div
+          className={`inline-msg inline-msg--${message.type}`}
+          role={message.type === 'error' ? 'alert' : 'status'}
+        >
+          {message.text}
+        </div>
+      )}
 
       {showCreate && canEdit && (
         <form className="department-editor" onSubmit={handleCreate}>
           <div className="department-editor-header">
-            <h3 className="section-title">新建科室</h3>
+            <div className="form-card__header">
+              <h3>新建科室</h3>
+              <p>规范名会自动成为别名；区域提示只填写地点信息。</p>
+            </div>
           </div>
           <div className="form-grid">
             <div className="form-row">
@@ -217,6 +278,7 @@ export default function DepartmentsPage() {
             <label className="department-check">
               <input
                 type="checkbox"
+                aria-label="新科室是否启用"
                 checked={newDepartment.is_active}
                 onChange={(event) =>
                   setNewDepartment((draft) => ({ ...draft, is_active: event.target.checked }))
@@ -245,7 +307,10 @@ export default function DepartmentsPage() {
         </form>
       )}
 
-      <div className="table-scroll department-table-scroll">
+      <div
+        className="table-scroll table-scroll-shadow department-table-scroll"
+        data-scroll-hint="横向滑动查看别名和编辑操作"
+      >
         <table className="admin-table department-table">
           <thead>
             <tr>
@@ -257,11 +322,14 @@ export default function DepartmentsPage() {
             </tr>
           </thead>
           <tbody>
-            {departments.map((department) => {
+            {filteredDepartments.map((department) => {
               const draft = getDraft(department)
               const isEditing = editing[department.id] !== undefined
               return (
-                <tr key={department.id}>
+                <tr
+                  key={department.id}
+                  className={department.is_fallback ? 'department-row--fallback' : undefined}
+                >
                   <td className="department-name-cell">
                     {isEditing ? (
                       <input
@@ -284,7 +352,10 @@ export default function DepartmentsPage() {
                           type="checkbox"
                           checked={draft.is_active}
                           disabled={department.is_fallback}
-                          onChange={(event) => updateDraft(department, { is_active: event.target.checked })}
+                          onChange={(event) =>
+                            updateDraft(department, { is_active: event.target.checked })
+                          }
+                          aria-label={`${department.canonical_name}是否启用`}
                         />
                         {draft.is_active ? '启用' : '停用'}
                       </label>
@@ -305,6 +376,7 @@ export default function DepartmentsPage() {
                     {isEditing ? (
                       <AliasEditor
                         aliases={draft.aliases}
+                        labelPrefix={department.canonical_name}
                         onChange={(aliases) => updateDraft(department, { aliases })}
                       />
                     ) : department.aliases.length > 0 ? (
@@ -348,7 +420,12 @@ export default function DepartmentsPage() {
                       ) : (
                         <button
                           className="btn btn--sm"
-                          onClick={() => setEditing((previous) => ({ ...previous, [department.id]: toDraft(department) }))}
+                          onClick={() =>
+                            setEditing((previous) => ({
+                              ...previous,
+                              [department.id]: toDraft(department),
+                            }))
+                          }
                         >
                           编辑
                         </button>
@@ -358,6 +435,13 @@ export default function DepartmentsPage() {
                 </tr>
               )
             })}
+            {filteredDepartments.length === 0 && (
+              <tr>
+                <td colSpan={canEdit ? 5 : 4} className="department-empty-filter">
+                  没有符合当前搜索条件的科室
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -367,9 +451,11 @@ export default function DepartmentsPage() {
 
 function AliasEditor({
   aliases,
+  labelPrefix = '新科室',
   onChange,
 }: {
   aliases: AliasDraft[]
+  labelPrefix?: string
   onChange: (aliases: AliasDraft[]) => void
 }) {
   return (
@@ -380,19 +466,27 @@ function AliasEditor({
             className="input"
             value={alias.alias}
             onChange={(event) =>
-              onChange(aliases.map((item, itemIndex) => itemIndex === index ? { ...item, alias: event.target.value } : item))
+              onChange(
+                aliases.map((item, itemIndex) =>
+                  itemIndex === index ? { ...item, alias: event.target.value } : item,
+                ),
+              )
             }
             placeholder="别名"
-            aria-label="科室别名"
+            aria-label={`${labelPrefix}的第 ${index + 1} 个别名`}
           />
           <input
             className="input"
             value={alias.area_hint}
             onChange={(event) =>
-              onChange(aliases.map((item, itemIndex) => itemIndex === index ? { ...item, area_hint: event.target.value } : item))
+              onChange(
+                aliases.map((item, itemIndex) =>
+                  itemIndex === index ? { ...item, area_hint: event.target.value } : item,
+                ),
+              )
             }
             placeholder="区域提示（可选）"
-            aria-label="区域提示"
+            aria-label={`${labelPrefix}第 ${index + 1} 个别名的区域提示`}
           />
           <button
             className="btn btn--sm btn--ghost"

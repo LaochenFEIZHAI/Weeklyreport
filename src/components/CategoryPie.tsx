@@ -18,32 +18,53 @@ export default function CategoryPie({ theme, weekTickets }: Props) {
     .filter((item) => item.value > 0)
 
   const option = {
-    tooltip: {
-      trigger: 'item',
-      formatter: '{b}: {c} 单 ({d}%)',
-      backgroundColor: t.tooltipBg,
-      borderColor: t.tooltipBorder,
-      textStyle: { color: t.tooltipText },
-    },
-    legend: {
-      bottom: 0,
-      icon: 'circle',
-      textStyle: { color: t.text, fontSize: 13 },
-    },
-    series: [
-      {
-        type: 'pie',
-        radius: ['42%', '70%'],
-        center: ['50%', '45%'],
-        avoidLabelOverlap: true,
-        itemStyle: { borderColor: t.pieBorder, borderWidth: 2 },
-        label: {
-          formatter: '{b}\n{c} 单 · {d}%',
-          color: t.textStrong,
-          fontSize: 13,
+    baseOption: {
+      tooltip: {
+        trigger: 'item',
+        formatter: '{b}: {c} 单 ({d}%)',
+        backgroundColor: t.tooltipBg,
+        borderColor: t.tooltipBorder,
+        textStyle: { color: t.tooltipText },
+      },
+      legend: {
+        bottom: 0,
+        icon: 'circle',
+        textStyle: { color: t.text, fontSize: 12 },
+      },
+      series: [
+        {
+          type: 'pie',
+          radius: ['42%', '68%'],
+          center: ['50%', '44%'],
+          avoidLabelOverlap: true,
+          itemStyle: { borderColor: t.pieBorder, borderWidth: 2 },
+          label: {
+            formatter: '{b}\n{c} 单 · {d}%',
+            color: t.textStrong,
+            fontSize: 12,
+            width: 100,
+            overflow: 'break',
+            lineHeight: 16,
+          },
+          labelLine: { length: 10, length2: 10 },
+          data,
         },
-        labelLine: { length: 14, length2: 16 },
-        data,
+      ],
+    },
+    media: [
+      {
+        query: { maxWidth: 430 },
+        option: {
+          legend: { bottom: 0, itemGap: 10, textStyle: { fontSize: 11 } },
+          series: [
+            {
+              radius: ['42%', '68%'],
+              center: ['50%', '42%'],
+              label: { show: false },
+              labelLine: { show: false },
+            },
+          ],
+        },
       },
     ],
   }

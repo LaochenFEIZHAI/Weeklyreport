@@ -35,6 +35,12 @@ const NAV_ITEMS = [
   { path: '/admin/audit', label: '审计' },
 ]
 
+const ROLE_LABELS: Record<UserOut['role'], string> = {
+  admin: '管理员',
+  editor: '编辑者',
+  viewer: '只读',
+}
+
 function ThemeToggle() {
   const { theme, toggle } = useTheme()
   return (
@@ -65,40 +71,41 @@ function AdminShell({ children }: { children: ReactNode }) {
   return (
     <div className="admin-shell">
       <header className="admin-header">
-        <div className="admin-header-left">
-          <h1>运维工单后台</h1>
-          <nav className="admin-nav">
-            {navItems.map((item) => {
-              const active =
-                pathname === item.path ||
-                (item.path === '/admin/imports' && pathname.startsWith('/admin/imports/'))
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={active ? 'active' : ''}
-                >
-                  {item.label}
-                </Link>
-              )
-            })}
-          </nav>
+        <div className="admin-header-top">
+          <div className="admin-brand">
+            <h1>运维工单后台</h1>
+            <span>周报导入、审核与发布</span>
+          </div>
+          <div className="admin-header-right">
+            {user && (
+              <span className="admin-user-chip">
+                {user.username}
+                <span className={`badge badge--${user.role}`} title={user.role}>
+                  {ROLE_LABELS[user.role]}
+                </span>
+              </span>
+            )}
+            <Link to="/" className="btn btn--ghost btn--sm">
+              返回看板
+            </Link>
+            <ThemeToggle />
+            <button className="btn btn--ghost btn--sm" onClick={handleLogout}>
+              退出
+            </button>
+          </div>
         </div>
-        <div className="admin-header-right">
-          {user && (
-            <span className="admin-user-chip">
-              {user.username}
-              <span className={`badge badge--${user.role}`}>{user.role}</span>
-            </span>
-          )}
-          <button className="btn btn--ghost btn--sm" onClick={handleLogout}>
-            退出
-          </button>
-          <Link to="/" className="btn btn--ghost btn--sm">
-            返回看板
-          </Link>
-          <ThemeToggle />
-        </div>
+        <nav className="admin-nav" aria-label="后台导航">
+          {navItems.map((item) => {
+            const active =
+              pathname === item.path ||
+              (item.path === '/admin/imports' && pathname.startsWith('/admin/imports/'))
+            return (
+              <Link key={item.path} to={item.path} className={active ? 'active' : ''}>
+                {item.label}
+              </Link>
+            )
+          })}
+        </nav>
       </header>
       <main className="admin-main">{children}</main>
     </div>
@@ -178,9 +185,11 @@ export default function AdminApp() {
     }
     return (
       <AuthContext.Provider value={{ user, setUser, onAuthExpired }}>
-        <div className="admin-shell">
-          <LoginPage />
-          <ThemeToggleInline />
+        <div className="login-page">
+          <div className="login-panel">
+            <LoginPage />
+            <ThemeToggleInline />
+          </div>
         </div>
       </AuthContext.Provider>
     )
@@ -229,7 +238,7 @@ export default function AdminApp() {
 function ThemeToggleInline() {
   const { theme, toggle } = useTheme()
   return (
-    <div style={{ display: 'flex', justifyContent: 'center', marginTop: 16 }}>
+    <div className="login-theme-toggle">
       <button className="theme-toggle" onClick={toggle} aria-label="切换主题">
         {theme === 'light' ? '夜间模式' : '日间模式'}
       </button>

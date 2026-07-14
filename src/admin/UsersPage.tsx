@@ -2,8 +2,14 @@ import { useCallback, useEffect, useState } from 'react'
 import { createUser, listUsers, patchUser, AdminError } from '../api/admin'
 import type { Role, UserOut } from '../api/adminTypes'
 import { useAuth } from './AdminApp'
+import PageHeader from './PageHeader'
 
 const ROLES: Role[] = ['admin', 'editor', 'viewer']
+const ROLE_LABELS: Record<Role, string> = {
+  admin: '管理员',
+  editor: '编辑者',
+  viewer: '只读用户',
+}
 
 export default function UsersPage() {
   const { onAuthExpired } = useAuth()
@@ -174,10 +180,22 @@ export default function UsersPage() {
 
   return (
     <>
-      {msg && <div className={`inline-msg inline-msg--${msg.type}`}>{msg.text}</div>}
+      <PageHeader
+        title="用户管理"
+        caption="管理后台账号、角色和启用状态；重置密码不会影响其他用户的当前会话。"
+      />
 
-      <div className="table-scroll">
-        <table className="admin-table">
+      {msg && (
+        <div
+          className={`inline-msg inline-msg--${msg.type}`}
+          role={msg.type === 'error' ? 'alert' : 'status'}
+        >
+          {msg.text}
+        </div>
+      )}
+
+      <div className="table-scroll table-scroll-shadow" data-scroll-hint="横向滑动查看密码重置与操作">
+        <table className="admin-table user-table">
           <thead>
             <tr>
               <th>ID</th>
@@ -198,12 +216,13 @@ export default function UsersPage() {
                   <td className="editable">
                     <select
                       className="select"
+                      aria-label={`${u.username}的角色`}
                       value={ed?.role ?? u.role}
                       onChange={(e) => updateEdit(u, { role: e.target.value as Role })}
                     >
                       {ROLES.map((r) => (
                         <option key={r} value={r}>
-                          {r}
+                          {ROLE_LABELS[r]}
                         </option>
                       ))}
                     </select>
@@ -211,22 +230,23 @@ export default function UsersPage() {
                   <td className="editable">
                     <input
                       type="checkbox"
+                      aria-label={`${u.username}是否启用`}
                       checked={ed?.is_active ?? u.is_active}
                       onChange={(e) => updateEdit(u, { is_active: e.target.checked })}
                     />
                   </td>
                   <td className="editable">
                     <input
-                      className="input"
+                      className="input password-reset-input"
                       type="password"
                       placeholder="输入新密码"
+                      aria-label={`重置${u.username}的密码`}
                       value={ed?.resetPwd ?? ''}
                       onChange={(e) => updateEdit(u, { resetPwd: e.target.value })}
-                      style={{ width: 140 }}
                     />
                   </td>
                   <td>
-                    <div style={{ display: 'flex', gap: 6 }}>
+                    <div className="cell-actions">
                       <button
                         className="btn btn--sm"
                         onClick={() => void handleSaveRole(u)}
@@ -250,58 +270,66 @@ export default function UsersPage() {
         </table>
       </div>
 
-      <h3 className="section-title">新建用户</h3>
-      <form className="form-grid" onSubmit={handleCreate} style={{ maxWidth: 700 }}>
-        <div className="form-row">
-          <label>用户名</label>
-          <input
-            className="input"
-            value={newUsername}
-            onChange={(e) => setNewUsername(e.target.value)}
-            required
-            minLength={2}
-          />
+      <form className="form-card" onSubmit={handleCreate}>
+        <div className="form-card__header">
+          <h3>新建用户</h3>
+          <p>密码至少 8 位；建议按职责分配最小必要权限。</p>
         </div>
-        <div className="form-row">
-          <label>密码（至少 8 位）</label>
-          <input
-            className="input"
-            type="password"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            required
-            minLength={8}
-          />
-        </div>
-        <div className="form-row">
-          <label>角色</label>
-          <select
-            className="select"
-            value={newRole}
-            onChange={(e) => setNewRole(e.target.value as Role)}
-          >
-            {ROLES.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="form-row">
-          <label>启用</label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 14 }}>
+        <div className="form-grid user-create-grid">
+          <div className="form-row">
+            <label htmlFor="new-user-username">用户名</label>
             <input
-              type="checkbox"
-              checked={newActive}
-              onChange={(e) => setNewActive(e.target.checked)}
+              id="new-user-username"
+              className="input"
+              value={newUsername}
+              onChange={(e) => setNewUsername(e.target.value)}
+              required
+              minLength={2}
             />
-            创建为启用账户
-          </label>
-        </div>
-        <div className="form-row" style={{ gridColumn: '1 / -1', marginTop: 8 }}>
-          <button className="btn btn--primary" type="submit" disabled={creating}>
-            {creating ? '创建中…' : '创建用户'}
-          </button>
+          </div>
+          <div className="form-row">
+            <label htmlFor="new-user-password">密码（至少 8 位）</label>
+            <input
+              id="new-user-password"
+              className="input"
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+              minLength={8}
+            />
+          </div>
+          <div className="form-row">
+            <label htmlFor="new-user-role">角色</label>
+            <select
+              id="new-user-role"
+              className="select"
+              value={newRole}
+              onChange={(e) => setNewRole(e.target.value as Role)}
+            >
+              {ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {ROLE_LABELS[r]}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="form-row">
+            <span className="field-label">状态</span>
+            <label className="checkbox-control">
+              <input
+                type="checkbox"
+                checked={newActive}
+                onChange={(e) => setNewActive(e.target.checked)}
+              />
+              创建为启用账户
+            </label>
+          </div>
+          <div className="form-actions">
+            <button className="btn btn--primary" type="submit" disabled={creating}>
+              {creating ? '创建中…' : '创建用户'}
+            </button>
+          </div>
         </div>
       </form>
     </>

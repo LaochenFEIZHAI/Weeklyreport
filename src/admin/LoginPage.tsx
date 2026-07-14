@@ -37,7 +37,11 @@ export default function LoginPage() {
   return (
     <form className="login-card" onSubmit={handleSubmit}>
       <h2>后台登录</h2>
-      {error && <div className="inline-msg inline-msg--error">{error}</div>}
+      {error && (
+        <div className="inline-msg inline-msg--error" role="alert">
+          {error}
+        </div>
+      )}
       <div className="form-row">
         <label htmlFor="login-username">用户名</label>
         <input

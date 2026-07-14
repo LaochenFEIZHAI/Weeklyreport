@@ -40,6 +40,18 @@ const DEPARTMENT_SOURCE_LABELS: Record<DepartmentSource, string> = {
   fallback: '兜底',
 }
 
+const IMPORT_STATUS_LABELS: Record<ImportBatchOut['status'], string> = {
+  draft: '待审核',
+  published: '已发布',
+  failed: '导入失败',
+}
+
+const ROW_STATUS_LABELS: Record<ImportRowOut['validation_status'], string> = {
+  valid: '已确认',
+  needs_review: '待确认',
+  invalid: '无效',
+}
+
 function formatDate(s: string | null): string {
   if (!s) return '—'
   return s.replace('T', ' ').slice(0, 16)
@@ -120,7 +132,7 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
     if (blockers.length > 0) {
       return {
         ok: false,
-        reason: `存在 ${blockers.length} 行未确认或无效（需全部 valid 且有 final_category）`,
+        reason: `还有 ${blockers.length} 行未完成确认；所有行均需有效并选择最终分类后才能发布`,
       }
     }
     return { ok: true, reason: '' }
@@ -221,37 +233,69 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
 
   return (
     <>
-      <div className="toolbar">
+      <div className="batch-heading">
         <Link to="/admin/imports" className="btn btn--ghost btn--sm">
           ← 返回列表
         </Link>
-        <h3 className="section-title">
-          {batch.filename}
-        </h3>
+        <div className="batch-heading__copy">
+          <h2>{batch.filename}</h2>
+          <p>逐行确认科室、区域和最终故障分类，保存全部修改后再发布到公开看板。</p>
+        </div>
       </div>
 
-      <div className="toolbar">
-        <span className="badge badge--draft">状态：{batch.status}</span>
-        <span className="cell-mono">周次：{batch.week_key ?? '—'}</span>
-        <span>总行数：{batch.total_rows}</span>
-        <span>错误数：{batch.error_count}</span>
-        <span className="cell-mono">创建：{formatDate(batch.created_at)}</span>
+      <section className="batch-summary" aria-label="批次概览">
+        <div className="batch-summary__item">
+          <small>批次状态</small>
+          <strong>
+            <span className={`badge badge--${batch.status}`}>
+              {IMPORT_STATUS_LABELS[batch.status]}
+            </span>
+          </strong>
+        </div>
+        <div className="batch-summary__item">
+          <small>周次</small>
+          <strong className="cell-mono">{batch.week_key ?? '—'}</strong>
+        </div>
+        <div className="batch-summary__item">
+          <small>总行数</small>
+          <strong>{batch.total_rows}</strong>
+        </div>
+        <div className="batch-summary__item">
+          <small>待处理行</small>
+          <strong className={batch.error_count > 0 ? 'cell-error-count' : undefined}>
+            {batch.error_count}
+          </strong>
+        </div>
+        <div className="batch-summary__item">
+          <small>创建时间</small>
+          <strong className="cell-mono">{formatDate(batch.created_at)}</strong>
+        </div>
         {batch.published_at && (
-          <span className="cell-mono">发布：{formatDate(batch.published_at)}</span>
+          <div className="batch-summary__item">
+            <small>发布时间</small>
+            <strong className="cell-mono">{formatDate(batch.published_at)}</strong>
+          </div>
         )}
-      </div>
+      </section>
 
-      {msg && <div className={`inline-msg inline-msg--${msg.type}`}>{msg.text}</div>}
+      {msg && (
+        <div
+          className={`inline-msg inline-msg--${msg.type}`}
+          role={msg.type === 'error' ? 'alert' : 'status'}
+        >
+          {msg.text}
+        </div>
+      )}
 
       {publishResult && (
-        <div className="inline-msg inline-msg--success">
+        <div className="inline-msg inline-msg--success" role="status">
           发布成功：{publishResult.weekKey} v{publishResult.versionNo} ·{' '}
           <Link to="/">查看公开看板</Link>
         </div>
       )}
 
       {canEditBatch && (
-        <div className="toolbar">
+        <div className="batch-action-bar">
           <button
             className="btn btn--sm"
             onClick={handleSave}
@@ -268,16 +312,14 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
             {publishing ? '发布中…' : '发布'}
           </button>
           {!canPublish.ok && canPublish.reason && (
-            <span className="cell-mono" style={{ fontSize: 12 }}>
-              {canPublish.reason}
-            </span>
+            <span className="batch-action-reason">{canPublish.reason}</span>
           )}
         </div>
       )}
 
       {batch.rows.length > 0 ? (
-        <div className="table-scroll">
-          <table className="admin-table">
+        <div className="table-scroll table-scroll-shadow">
+          <table className="admin-table review-table">
             <thead>
               <tr>
                 <th>#</th>
@@ -286,11 +328,9 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
                 <th>科室识别</th>
                 <th>区域</th>
                 <th>描述</th>
-                <th>模型分类</th>
-                <th>置信度</th>
+                <th>模型判断</th>
                 <th>最终分类</th>
-                <th>状态</th>
-                <th>错误</th>
+                <th>校验结果</th>
               </tr>
             </thead>
             <tbody>
@@ -308,64 +348,81 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
                   r.department_source === 'fallback' ||
                   (r.department_source === 'llm' && (r.department_confidence ?? 0) < 0.75)
                 return (
-                  <tr key={r.id}>
-                    <td className="cell-mono">{r.source_row_no}</td>
-                    <td className="editable">
-                      <input
-                        className="input"
-                        value={ed.ticket_date}
-                        disabled={!editable}
-                        onChange={(e) => updateEdit(r, { ticket_date: e.target.value })}
-                      />
+                  <tr
+                    key={r.id}
+                    className={
+                      r.validation_status === 'invalid'
+                        ? 'row--invalid'
+                        : r.validation_status === 'needs_review'
+                          ? 'row--attention'
+                          : undefined
+                    }
+                  >
+                    <td className="cell-mono" data-label="源行号">{r.source_row_no}</td>
+                    <td className="editable" data-label="日期">
+                      {editable ? (
+                        <input
+                          className="input"
+                          type="date"
+                          aria-label={`第 ${r.source_row_no} 行日期`}
+                          value={ed.ticket_date}
+                          onChange={(e) => updateEdit(r, { ticket_date: e.target.value })}
+                        />
+                      ) : (
+                        <span className="read-only-value">{ed.ticket_date || '—'}</span>
+                      )}
                     </td>
-                    <td className="editable">
-                      <div className="department-select-cell">
-                        <select
-                          className="select"
-                          value={ed.department_id ?? ''}
-                          disabled={!editable}
-                          onChange={(event) => {
-                            const departmentId = Number(event.target.value)
-                            const department = activeDepartments.find(
-                              (item) => item.id === departmentId,
-                            )
-                            if (!department) return
-                            updateEdit(r, {
-                              department_id: department.id,
-                              department_touched: true,
-                              dept: department.canonical_name,
-                            })
-                          }}
-                        >
-                          <option value="" disabled>
-                            {r.dept ? `请选择（当前：${r.dept}）` : '请选择科室'}
-                          </option>
-                          {selectedDepartment && !selectedDepartment.is_active && (
-                            <option value={selectedDepartment.id} disabled>
-                              {selectedDepartment.canonical_name}（已停用）
+                    <td className="editable" data-label="科室">
+                      {editable ? (
+                        <div className="department-select-cell">
+                          <select
+                            className="select"
+                            aria-label={`第 ${r.source_row_no} 行科室`}
+                            value={ed.department_id ?? ''}
+                            onChange={(event) => {
+                              const departmentId = Number(event.target.value)
+                              const department = activeDepartments.find(
+                                (item) => item.id === departmentId,
+                              )
+                              if (!department) return
+                              updateEdit(r, {
+                                department_id: department.id,
+                                department_touched: true,
+                                dept: department.canonical_name,
+                              })
+                            }}
+                          >
+                            <option value="" disabled>
+                              {r.dept ? `请选择（当前：${r.dept}）` : '请选择科室'}
                             </option>
-                          )}
-                          {activeDepartments.map((department) => (
-                            <option key={department.id} value={department.id}>
-                              {department.canonical_name}
-                            </option>
-                          ))}
-                        </select>
-                        {editable &&
-                          departmentNeedsReview &&
-                          !ed.department_touched && (
+                            {selectedDepartment && !selectedDepartment.is_active && (
+                              <option value={selectedDepartment.id} disabled>
+                                {selectedDepartment.canonical_name}（已停用）
+                              </option>
+                            )}
+                            {activeDepartments.map((department) => (
+                              <option key={department.id} value={department.id}>
+                                {department.canonical_name}
+                              </option>
+                            ))}
+                          </select>
+                          {departmentNeedsReview && !ed.department_touched && (
                             <button
                               className="btn btn--sm btn--ghost"
                               type="button"
+                              aria-label={`确认第 ${r.source_row_no} 行科室 ${ed.dept}`}
                               disabled={!ed.department_id}
                               onClick={() => updateEdit(r, { department_touched: true })}
                             >
                               确认
                             </button>
                           )}
-                      </div>
+                        </div>
+                      ) : (
+                        <span className="read-only-value">{ed.dept || '—'}</span>
+                      )}
                     </td>
-                    <td className="department-resolution-cell">
+                    <td className="department-resolution-cell" data-label="科室识别">
                       <div>
                         <span
                           className={`badge badge--department-${ed.department_touched ? 'manual' : r.department_source ?? 'none'}`}
@@ -384,53 +441,66 @@ export default function BatchDetailPage({ batchId }: { batchId: number }) {
                         {ed.department_touched ? '人工确认' : r.department_reason ?? '无识别说明'}
                       </small>
                     </td>
-                    <td className="editable">
-                      <input
-                        className="input"
-                        value={ed.area}
-                        disabled={!editable}
-                        onChange={(e) => updateEdit(r, { area: e.target.value })}
-                      />
+                    <td className="editable" data-label="区域">
+                      {editable ? (
+                        <input
+                          className="input"
+                          aria-label={`第 ${r.source_row_no} 行区域`}
+                          value={ed.area}
+                          onChange={(e) => updateEdit(r, { area: e.target.value })}
+                        />
+                      ) : (
+                        <span className="read-only-value">{ed.area || '—'}</span>
+                      )}
                     </td>
-                    <td className="editable">
-                      <textarea
-                        className="input input--textarea"
-                        value={ed.desc}
-                        disabled={!editable}
-                        rows={1}
-                        onChange={(e) => updateEdit(r, { desc: e.target.value })}
-                      />
+                    <td className="editable" data-label="问题描述">
+                      {editable ? (
+                        <textarea
+                          className="input input--textarea"
+                          aria-label={`第 ${r.source_row_no} 行问题描述`}
+                          value={ed.desc}
+                          rows={2}
+                          onChange={(e) => updateEdit(r, { desc: e.target.value })}
+                        />
+                      ) : (
+                        <span className="read-only-value read-only-value--description">{ed.desc || '—'}</span>
+                      )}
                     </td>
-                    <td className="cell-mono">{r.model_category ?? '—'}</td>
-                    <td className="cell-mono">
-                      {r.model_confidence != null
-                        ? r.model_confidence.toFixed(2)
-                        : '—'}
-                    </td>
-                    <td className="editable">
-                      <select
-                        className="select"
-                        value={ed.final_category}
-                        disabled={!editable}
-                        onChange={(e) => updateEdit(r, { final_category: e.target.value })}
-                      >
-                        <option value="">未选择</option>
-                        {categories.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <span className={`badge badge--${r.validation_status}`}>
-                        {r.validation_status}
+                    <td className="model-decision" data-label="模型判断">
+                      <strong>{r.model_category ?? '未给出分类'}</strong>
+                      <span className="cell-mono">
+                        置信度：{r.model_confidence != null ? r.model_confidence.toFixed(2) : '—'}
                       </span>
+                      <small>{r.model_reason ?? '无模型说明'}</small>
                     </td>
-                    <td className="cell-mono">
-                      {r.validation_errors.length > 0
-                        ? r.validation_errors.join('; ')
-                        : '—'}
+                    <td className="editable" data-label="最终分类">
+                      {editable ? (
+                        <select
+                          className="select"
+                          aria-label={`第 ${r.source_row_no} 行最终分类`}
+                          value={ed.final_category}
+                          onChange={(e) => updateEdit(r, { final_category: e.target.value })}
+                        >
+                          <option value="">未选择</option>
+                          {categories.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="read-only-value">{ed.final_category || '—'}</span>
+                      )}
+                    </td>
+                    <td className="validation-cell" data-label="校验结果">
+                      <span className={`badge badge--${r.validation_status}`}>
+                        {ROW_STATUS_LABELS[r.validation_status]}
+                      </span>
+                      {r.validation_errors.length > 0 && (
+                        <ul>
+                          {r.validation_errors.map((error) => <li key={error}>{error}</li>)}
+                        </ul>
+                      )}
                     </td>
                   </tr>
                 )

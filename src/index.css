@@ -6,8 +6,26 @@
   --border: #e5e4e7;
   --code-bg: #f4f3ec;
   --accent: #aa3bff;
+  --accent-contrast: #ffffff;
   --accent-bg: rgba(170, 59, 255, 0.1);
   --accent-border: rgba(170, 59, 255, 0.5);
+  --focus-ring: rgba(170, 59, 255, 0.28);
+  --success: #047857;
+  --success-bg: rgba(16, 185, 129, 0.15);
+  --success-border: rgba(4, 120, 87, 0.34);
+  --warning: #a85d05;
+  --warning-bg: rgba(245, 158, 11, 0.16);
+  --danger: #b91c1c;
+  --danger-bg: rgba(239, 68, 68, 0.14);
+  --danger-border: rgba(185, 28, 28, 0.38);
+  --info: #1d4ed8;
+  --info-bg: rgba(59, 130, 246, 0.14);
+  --neutral: #4b5563;
+  --neutral-bg: rgba(107, 114, 128, 0.14);
+  --role: #7c3aed;
+  --role-bg: rgba(170, 59, 255, 0.14);
+  --control-height: 38px;
+  --control-height-sm: 36px;
   --social-bg: rgba(244, 243, 236, 0.5);
   --shadow:
     rgba(31, 45, 61, 0.08) 0 8px 20px -6px, rgba(31, 45, 61, 0.04) 0 3px 8px -2px;
@@ -39,12 +57,46 @@
   --border: #2e303a;
   --code-bg: #1f2028;
   --accent: #c084fc;
+  --accent-contrast: #18131f;
   --accent-bg: rgba(192, 132, 252, 0.15);
   --accent-border: rgba(192, 132, 252, 0.5);
+  --focus-ring: rgba(192, 132, 252, 0.3);
+  --success: #6ee7b7;
+  --success-bg: rgba(16, 185, 129, 0.2);
+  --success-border: rgba(110, 231, 183, 0.42);
+  --warning: #fbbf24;
+  --warning-bg: rgba(245, 158, 11, 0.2);
+  --danger: #fca5a5;
+  --danger-bg: rgba(239, 68, 68, 0.2);
+  --danger-border: rgba(252, 165, 165, 0.45);
+  --info: #93c5fd;
+  --info-bg: rgba(59, 130, 246, 0.22);
+  --neutral: #d1d5db;
+  --neutral-bg: rgba(156, 163, 175, 0.18);
+  --role: #d8b4fe;
+  --role-bg: rgba(192, 132, 252, 0.22);
   --social-bg: rgba(47, 48, 58, 0.5);
   --shadow:
     rgba(0, 0, 0, 0.5) 0 10px 20px -6px, rgba(0, 0, 0, 0.3) 0 3px 8px -2px;
   color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+:where(button, a, input, select, textarea):focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 
 #root {

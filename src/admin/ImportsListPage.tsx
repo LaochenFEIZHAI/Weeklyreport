@@ -14,6 +14,7 @@ import type {
   ImportStatus,
 } from '../api/adminTypes'
 import { useAuth } from './AdminApp'
+import PageHeader from './PageHeader'
 
 function formatDate(s: string | null): string {
   if (!s) return '—'
@@ -31,6 +32,12 @@ const progressStageLabels: Record<ImportProgressStage, string> = {
   error: '导入失败',
 }
 
+const importStatusLabels: Record<ImportStatus, string> = {
+  draft: '待审核',
+  published: '已发布',
+  failed: '导入失败',
+}
+
 export default function ImportsListPage() {
   const { user, onAuthExpired } = useAuth()
   const [batches, setBatches] = useState<ImportBatchOut[]>([])
@@ -42,6 +49,7 @@ export default function ImportsListPage() {
   const [uploading, setUploading] = useState(false)
   const [uploadFilename, setUploadFilename] = useState('')
   const [uploadProgress, setUploadProgress] = useState<ImportProgressUpdate | null>(null)
+  const [lastUploadedBatchId, setLastUploadedBatchId] = useState<number | null>(null)
   const [downloading, setDownloading] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
@@ -99,6 +107,7 @@ export default function ImportsListPage() {
     if (!file) return
     setUploading(true)
     setUploadMsg(null)
+    setLastUploadedBatchId(null)
     setUploadFilename(file.name)
     setUploadProgress({ stage: 'preparing', progress: 0, message: '正在准备文件断点续传' })
     try {
@@ -107,6 +116,7 @@ export default function ImportsListPage() {
         type: 'success',
         text: `上传成功：${batch.filename}（${batch.total_rows} 行）`,
       })
+      setLastUploadedBatchId(batch.id)
       void load()
     } catch (err: unknown) {
       if (err instanceof AdminError && err.kind === 'auth') {
@@ -156,47 +166,63 @@ export default function ImportsListPage() {
 
   return (
     <>
-      <div className="toolbar">
+      <PageHeader
+        title="导入管理"
+        caption="上传周报后完成科室识别、故障分类和人工审核；网络中断时重新选择同一文件即可续传。"
+        actions={
+          <>
+            <button className="btn btn--sm" onClick={handleDownload} disabled={downloading}>
+              {downloading ? '下载中…' : '下载模板'}
+            </button>
+            <input
+              ref={fileRef}
+              className="file-input-hidden"
+              type="file"
+              accept=".xlsx,.xlsm,.csv,.txt,.md"
+              onChange={handleFile}
+            />
+            <button
+              className="btn btn--sm btn--primary"
+              onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+            >
+              {uploading ? '导入中…' : '选择文件上传'}
+            </button>
+          </>
+        }
+      />
+
+      <div className="control-panel" aria-label="导入批次筛选">
         <div className="toolbar-section">
-          <button className="btn btn--sm" onClick={handleDownload} disabled={downloading}>
-            {downloading ? '下载中…' : '下载模板'}
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".xlsx,.xlsm,.csv,.txt,.md"
-            style={{ display: 'none' }}
-            onChange={handleFile}
-          />
-          <button
-            className="btn btn--sm btn--primary"
-            onClick={() => fileRef.current?.click()}
-            disabled={uploading}
-          >
-            {uploading ? '导入中…' : '选择文件上传'}
-          </button>
-        </div>
-        <div className="toolbar-section">
-          <input
-            className="input"
-            placeholder="周次如 2026-W27"
-            value={filterWeek}
-            onChange={(e) => setFilterWeek(e.target.value)}
-          />
-          <select
-            className="select"
-            value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value as ImportStatus | '')}
-          >
-            <option value="">全部状态</option>
-            <option value="draft">draft</option>
-            <option value="published">published</option>
-            <option value="failed">failed</option>
-          </select>
+          <div className="field-inline">
+            <label htmlFor="import-week-filter">周次</label>
+            <input
+              id="import-week-filter"
+              className="input"
+              placeholder="例如 2026-W27"
+              value={filterWeek}
+              onChange={(e) => setFilterWeek(e.target.value)}
+            />
+          </div>
+          <div className="field-inline">
+            <label htmlFor="import-status-filter">状态</label>
+            <select
+              id="import-status-filter"
+              className="select"
+              value={filterStatus}
+              onChange={(e) => setFilterStatus(e.target.value as ImportStatus | '')}
+            >
+              <option value="">全部状态</option>
+              <option value="draft">待审核</option>
+              <option value="published">已发布</option>
+              <option value="failed">导入失败</option>
+            </select>
+          </div>
           <button className="btn btn--sm" onClick={() => void load()}>
             刷新
           </button>
         </div>
+        <span className="page-caption">当前显示 {batches.length} 个批次</span>
       </div>
 
       {uploadProgress && (
@@ -242,7 +268,18 @@ export default function ImportsListPage() {
       )}
 
       {uploadMsg && (
-        <div className={`inline-msg inline-msg--${uploadMsg.type}`}>{uploadMsg.text}</div>
+        <div
+          className={`inline-msg inline-msg--${uploadMsg.type}`}
+          role={uploadMsg.type === 'error' ? 'alert' : 'status'}
+        >
+          {uploadMsg.text}
+          {uploadMsg.type === 'success' && lastUploadedBatchId !== null && (
+            <>
+              {' · '}
+              <Link to={`/admin/imports/${lastUploadedBatchId}`}>进入批次审核</Link>
+            </>
+          )}
+        </div>
       )}
 
       {phase === 'loading' && (
@@ -268,8 +305,8 @@ export default function ImportsListPage() {
       )}
 
       {phase === 'ready' && batches.length > 0 && (
-        <div className="table-scroll">
-          <table className="admin-table">
+        <div className="table-scroll table-scroll-shadow" data-scroll-hint="横向滑动查看时间与操作">
+          <table className="admin-table imports-table">
             <thead>
               <tr>
                 <th>文件名</th>
@@ -284,14 +321,23 @@ export default function ImportsListPage() {
             </thead>
             <tbody>
               {batches.map((b) => (
-                <tr key={b.id}>
+                <tr
+                  key={b.id}
+                  className={
+                    b.status === 'draft' && b.error_count > 0 ? 'row--attention' : undefined
+                  }
+                >
                   <td>{b.filename}</td>
                   <td className="cell-mono">{b.week_key ?? '—'}</td>
                   <td>
-                    <span className={`badge badge--${b.status}`}>{b.status}</span>
+                    <span className={`badge badge--${b.status}`} title={b.status}>
+                      {importStatusLabels[b.status]}
+                    </span>
                   </td>
                   <td>{b.total_rows}</td>
-                  <td>{b.error_count}</td>
+                  <td className={b.error_count > 0 ? 'cell-error-count' : undefined}>
+                    {b.error_count}
+                  </td>
                   <td className="cell-mono">{formatDate(b.created_at)}</td>
                   <td className="cell-mono">{formatDate(b.published_at)}</td>
                   <td>
@@ -299,9 +345,9 @@ export default function ImportsListPage() {
                       <Link to={`/admin/imports/${b.id}`} className="btn btn--ghost btn--sm">
                         详情
                       </Link>
-                      {b.status === 'draft' && user?.role !== 'viewer' && (
-                        confirmDeleteId === b.id ? (
-                          <>
+                      {b.status === 'draft' && user?.role !== 'viewer' &&
+                        (confirmDeleteId === b.id ? (
+                          <div className="confirm-inline" role="group" aria-label={`确认删除草稿 ${b.filename}`}>
                             <button
                               className="btn btn--danger btn--sm"
                               aria-label={`确认删除 ${b.filename}`}
@@ -317,7 +363,7 @@ export default function ImportsListPage() {
                             >
                               取消
                             </button>
-                          </>
+                          </div>
                         ) : (
                           <button
                             className="btn btn--danger btn--ghost btn--sm"
@@ -327,8 +373,7 @@ export default function ImportsListPage() {
                           >
                             删除
                           </button>
-                        )
-                      )}
+                        ))}
                     </div>
                   </td>
                 </tr>

@@ -4,6 +4,7 @@ import { listVersions, rollbackVersion, AdminError } from '../api/admin'
 import type { WeekOption } from '../api/types'
 import type { WeekVersionOut } from '../api/adminTypes'
 import { useAuth } from './AdminApp'
+import PageHeader from './PageHeader'
 
 function formatDate(s: string | null): string {
   if (!s) return '—'
@@ -96,25 +97,44 @@ export default function VersionsPage() {
 
   return (
     <>
-      <div className="toolbar">
-        <select
-          className="select"
-          value={weekKey}
-          onChange={(e) => setWeekKey(e.target.value)}
-        >
-          {weeks.length === 0 && <option value="">选择周次</option>}
-          {weeks.map((w) => (
-            <option key={w.key} value={w.key}>
-              {w.key}（{w.range}）{w.hasData ? '' : ' · 无数据'}
-            </option>
-          ))}
-        </select>
-        <button className="btn btn--sm" onClick={() => void load()} disabled={!weekKey}>
-          刷新
-        </button>
+      <PageHeader
+        title="发布版本"
+        caption="查看每个周次的发布历史；管理员可以将归档版本重新设为当前公开版本。"
+      />
+
+      <div className="control-panel">
+        <div className="toolbar-section">
+          <div className="field-inline">
+            <label htmlFor="version-week-filter">周次</label>
+            <select
+              id="version-week-filter"
+              className="select"
+              value={weekKey}
+              onChange={(e) => setWeekKey(e.target.value)}
+            >
+              {weeks.length === 0 && <option value="">选择周次</option>}
+              {weeks.map((w) => (
+                <option key={w.key} value={w.key}>
+                  {w.key}（{w.range}）{w.hasData ? '' : ' · 无数据'}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button className="btn btn--sm" onClick={() => void load()} disabled={!weekKey}>
+            刷新
+          </button>
+        </div>
+        <span className="page-caption">当前周次共 {versions.length} 个版本</span>
       </div>
 
-      {msg && <div className={`inline-msg inline-msg--${msg.type}`}>{msg.text}</div>}
+      {msg && (
+        <div
+          className={`inline-msg inline-msg--${msg.type}`}
+          role={msg.type === 'error' ? 'alert' : 'status'}
+        >
+          {msg.text}
+        </div>
+      )}
 
       {phase === 'loading' && (
         <div className="state-card">
@@ -139,7 +159,10 @@ export default function VersionsPage() {
       )}
 
       {phase === 'ready' && versions.length > 0 && (
-        <div className="table-scroll">
+        <div
+          className="table-scroll table-scroll-shadow"
+          data-scroll-hint="横向滑动查看发布时间与回滚操作"
+        >
           <table className="admin-table">
             <thead>
               <tr>
@@ -159,7 +182,9 @@ export default function VersionsPage() {
                   <td className="cell-mono">v{v.version_no}</td>
                   <td className="cell-mono">{v.week_key}</td>
                   <td>
-                    <span className={`badge badge--${v.status}`}>{v.status}</span>
+                    <span className={`badge badge--${v.status}`}>
+                      {v.status === 'active' ? '当前版本' : '已归档'}
+                    </span>
                   </td>
                   <td>{v.ticket_count}</td>
                   <td className="cell-mono">{v.batch_id ?? '—'}</td>
@@ -171,7 +196,7 @@ export default function VersionsPage() {
                         className="btn btn--ghost btn--sm"
                         onClick={() => void handleRollback(v)}
                         disabled={rollbackId !== null || v.status === 'active'}
-                        title={v.status === 'active' ? '当前已是 active 版本' : ''}
+                        title={v.status === 'active' ? '当前已经是公开版本，无需回滚' : ''}
                       >
                         {rollbackId === v.id ? '回滚中…' : '回滚'}
                       </button>
