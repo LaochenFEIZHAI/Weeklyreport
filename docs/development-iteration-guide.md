@@ -441,6 +441,14 @@ cd .. && npm run test:e2e
 git status --short
 ```
 
+合并到 `master` 后不再手工复制 `delivery/`：GitHub Actions 会在上述检查和 E2E 通过后发布 `latest` 与 `sha-*` 两组 GHCR 镜像。需要形成稳定版本时推送 `v*` 标签，工作流会额外发布同名镜像并创建 GitHub Release。生产服务器等待工作流变绿后只执行：
+
+```bash
+./scripts/update-production.sh
+```
+
+如需锁定版本或回滚，向脚本传入 `v*` 或 `sha-*` 标签。不要为了升级执行 `docker compose down -v`。
+
 生产变更还要确认：
 
 - 在备份上验证迁移和恢复；
@@ -449,4 +457,5 @@ git status --short
 - HTTPS 环境已设置 `SESSION_COOKIE_SECURE=true`；
 - PostgreSQL、Redis 和 `upload-data` 卷不会在升级时被删除；
 - 首次部署已执行 `bootstrap-admin`；
+- GitHub Actions 已成功发布目标版本的 web/api 镜像；
 - 公共看板、后台登录、上传、发布、回滚和健康检查均完成烟测。

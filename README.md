@@ -210,11 +210,45 @@ Weeklyreport/
 
 ## 生产部署
 
+推荐使用 GitHub Actions 自动构建的 GHCR 镜像，而不是每次复制 `delivery/` 或在生产服务器重新编译源码。
+
+每次代码推送到 `master` 后，工作流会先运行前端检查、后端测试和 Playwright E2E，再发布：
+
+- `ghcr.io/laochenfeizhai/weeklyreport-web:latest`
+- `ghcr.io/laochenfeizhai/weeklyreport-api:latest`
+- 对应提交的 `sha-xxxxxxx` 精确版本
+
+推送 `v*` 标签时还会发布同名镜像标签并自动创建 GitHub Release，适合生产固定版本与回滚。
+
+首次部署只需克隆仓库并准备一次环境文件：
+
 ```bash
+git clone https://github.com/LaochenFEIZHAI/Weeklyreport.git
+cd Weeklyreport
 cp .env.production.example .env.production
 # 修改所有示例密码、JWT_SECRET、FRONTEND_ORIGIN 等配置
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+./scripts/update-production.sh
 docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm bootstrap-admin
+```
+
+以后每次更新只需等待 GitHub Actions 中的 `Verify and publish deployment images` 变绿，然后在服务器执行：
+
+```bash
+./scripts/update-production.sh
+```
+
+部署指定发布版或回滚到旧版本：
+
+```bash
+./scripts/update-production.sh v2026.07.14.1
+```
+
+GHCR 包为私有时，服务器需要预先执行一次 `docker login ghcr.io`，使用具有 `read:packages` 权限的 GitHub Personal Access Token；也可以在 GitHub Packages 设置中将两个镜像包改为公开。脚本会拉取预构建镜像、运行数据库迁移、重建容器并等待健康检查，不会删除 PostgreSQL、Redis 或断点续传卷。
+
+如果 GitHub 暂时不可用，仍可在仓库根目录执行原来的本地构建兜底：
+
+```bash
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
 ```
 
 生产环境由 Nginx 提供唯一入口，并将 `/api/*` 同源反向代理到 FastAPI。PostgreSQL 是事实数据源，Redis 仅用于缓存；不要在升级时执行 `docker compose down -v`。

@@ -15,6 +15,27 @@ Production uses one public entrypoint:
 
 The browser should talk to the `web` origin only. The frontend production build uses `VITE_API_BASE_URL=/`, so admin cookies and public API calls stay same-origin.
 
+## GitHub Image Delivery
+
+The recommended deployment path uses GitHub Actions and GitHub Container Registry (GHCR). It replaces copied `delivery/` directories and production-host builds with immutable, prebuilt images.
+
+`.github/workflows/publish-images.yml` runs on every push to `master` and on every `v*` tag. It verifies the frontend, backend, and browser workflow before publishing multi-platform images:
+
+- `ghcr.io/laochenfeizhai/weeklyreport-web:latest`
+- `ghcr.io/laochenfeizhai/weeklyreport-api:latest`
+- `sha-<short-commit>` for an exact commit
+- `v*` for a stable release tag
+
+A `v*` tag also creates a GitHub Release with generated release notes. The `latest` channel is convenient for routine internal updates; a `v*` tag is recommended when a deployment must be reproducible or easy to roll back.
+
+GHCR packages may be private even when the source repository is public. Either make both packages public in GitHub Packages or authenticate the production host once with a Personal Access Token that has `read:packages`:
+
+```bash
+docker login ghcr.io -u <github-username>
+```
+
+Paste the token at the password prompt. Do not store that token in `.env.production` or commit it.
+
 ## First Deploy
 
 From the repository root:
@@ -36,10 +57,10 @@ MAX_UPLOAD_SIZE=104857600
 UPLOAD_SESSION_TTL_HOURS=24
 ```
 
-Then build and start:
+Then pull the verified images and start:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+./scripts/update-production.sh
 ```
 
 Create the first admin user:
@@ -135,7 +156,29 @@ docker compose --env-file .env.production -f docker-compose.prod.yml logs -f web
 Apply new code:
 
 ```bash
-git pull
+./scripts/update-production.sh
+```
+
+The script performs a fast-forward-only `git pull`, validates the Compose configuration, pulls only the application images, starts the stack without building, runs the API startup migrations, and waits for the health checks. If startup fails it prints the current service state and recent API/web logs.
+
+Deploy a stable tag, exact commit image, or previous release without editing the environment file:
+
+```bash
+./scripts/update-production.sh v2026.07.14.1
+./scripts/update-production.sh sha-d8d6470
+```
+
+For routine `latest` updates, wait until the GitHub workflow is green before running the update script. A failed workflow never overwrites the deployable image tag.
+
+To skip the repository pull when testing a local Compose change:
+
+```bash
+SKIP_GIT_PULL=true ./scripts/update-production.sh
+```
+
+The old local-build path remains available as an emergency fallback:
+
+```bash
 docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
 ```
 
@@ -172,6 +215,8 @@ upload state.
 ## Production Checklist
 
 - `.env.production` is not committed.
+- The GitHub image workflow is green for the selected version.
+- The production host can pull both GHCR images.
 - `POSTGRES_PASSWORD`, `JWT_SECRET`, and `ADMIN_PASSWORD` are changed from examples.
 - `FRONTEND_ORIGIN` exactly matches the browser origin.
 - `SESSION_COOKIE_SECURE=true` when users access the app over HTTPS.
