@@ -12,6 +12,23 @@ export type WeekVersionStatus = 'active' | 'archived'
 
 export type DepartmentSource = 'alias' | 'llm' | 'manual' | 'fallback'
 
+export type ImportProgressStage =
+  | 'uploading'
+  | 'validating'
+  | 'parsing'
+  | 'classifying'
+  | 'saving'
+  | 'complete'
+  | 'error'
+
+export interface ImportProgressUpdate {
+  stage: ImportProgressStage
+  progress: number
+  message: string
+  processedRows?: number
+  totalRows?: number
+}
+
 export interface DepartmentAliasInput {
   alias: string
   area_hint?: string | null

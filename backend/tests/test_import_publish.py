@@ -1,3 +1,5 @@
+import json
+
 from app.constants import Category
 from app.services.classifier import ClassificationResult
 
@@ -10,6 +12,45 @@ class AlwaysPrinterClassifier:
 class AlwaysNetworkClassifier:
     async def classify(self, *, desc: str, dept: str, area: str) -> ClassificationResult:
         return ClassificationResult(Category.NETWORK, 0.98, "网络连通性问题")
+
+
+def test_streaming_import_reports_progress_and_returns_batch(client, admin_user, monkeypatch) -> None:
+    monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysPrinterClassifier)
+    assert client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    ).status_code == 200
+
+    content = (
+        "日期,科室,问题描述,区域\n"
+        "2026-06-29,骨一科,共享打印机打印不了,护士站\n"
+        "2026-06-30,急诊科,打印机卡纸,主任办公室\n"
+    )
+    with client.stream(
+        "POST",
+        "/api/admin/imports/stream",
+        files={"file": ("stream-progress.csv", content.encode(), "text/csv")},
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        events = [json.loads(line) for line in response.iter_lines() if line]
+
+    progress_events = [event for event in events if event["type"] == "progress"]
+    assert progress_events
+    assert {event["stage"] for event in progress_events} >= {
+        "validating",
+        "parsing",
+        "classifying",
+        "saving",
+    }
+    percentages = [event["progress"] for event in progress_events]
+    assert percentages == sorted(percentages)
+
+    completed = events[-1]
+    assert completed["type"] == "complete"
+    assert completed["progress"] == 100
+    assert completed["batch"]["filename"] == "stream-progress.csv"
+    assert completed["batch"]["total_rows"] == 2
 
 
 def test_import_publish_and_public_dashboard(client, admin_user, monkeypatch) -> None:

@@ -91,6 +91,22 @@ file=@weekly.csv
 
 Required column names are `日期`, `科室`, and `问题描述`; optional column `区域` may be blank. A file must contain exactly one ISO week. The API returns parsed rows with `validation_status`, model classification, and editable `final_category`.
 
+For a UI that shows live upload/import progress, use the streaming-compatible endpoint instead:
+
+```http
+POST /api/admin/imports/stream
+Content-Type: multipart/form-data
+Accept: application/x-ndjson
+
+file=@weekly.csv
+```
+
+The response is newline-delimited JSON. It emits `progress` events for `validating`,
+`parsing`, `classifying`, and `saving`, followed by one `complete` event containing the
+same batch payload returned by `POST /api/admin/imports`. A validation or processing
+failure produces a terminal `error` event. Browser upload bytes are reported separately
+through `XMLHttpRequest.upload.onprogress`.
+
 List recent import batches when resuming work:
 
 ```http

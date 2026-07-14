@@ -42,6 +42,11 @@ test('admin can import, review, publish, and update the public dashboard', async
   await fileChooser.setFiles(csvPath)
 
   await expect(page.getByText(/上传成功：weeklyreport-w28\.csv/)).toBeVisible()
+  await expect(page.getByRole('progressbar', { name: '文件导入' })).toHaveAttribute(
+    'aria-valuenow',
+    '100',
+  )
+  await expect(page.getByText('导入完成', { exact: true })).toBeVisible()
   const batchRow = page.getByRole('row', { name: /weeklyreport-w28\.csv/ })
   await expect(batchRow).toBeVisible()
   await batchRow.getByRole('link', { name: '详情' }).click()

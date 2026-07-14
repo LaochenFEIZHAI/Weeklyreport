@@ -5,6 +5,8 @@ import type {
   DepartmentOut,
   DepartmentPatch,
   ImportBatchOut,
+  ImportProgressStage,
+  ImportProgressUpdate,
   ImportRowsPatchRequest,
   ImportStatus,
   LoginRequest,
@@ -161,11 +163,158 @@ export function listImports(params?: {
 }
 
 export function uploadImport(file: File): Promise<ImportBatchOut> {
-  const fd = new FormData()
-  fd.append('file', file)
-  return adminFetch<ImportBatchOut>('/api/admin/imports', {
-    method: 'POST',
-    body: fd,
+  return uploadImportWithProgress(file)
+}
+
+interface ImportStreamProgressEvent {
+  type: 'progress'
+  stage: ImportProgressStage
+  progress: number
+  message: string
+  processed_rows?: number
+  total_rows?: number
+}
+
+interface ImportStreamCompleteEvent {
+  type: 'complete'
+  stage: 'complete'
+  progress: 100
+  message: string
+  batch: ImportBatchOut
+}
+
+interface ImportStreamErrorEvent {
+  type: 'error'
+  message: string
+}
+
+type ImportStreamEvent =
+  | ImportStreamProgressEvent
+  | ImportStreamCompleteEvent
+  | ImportStreamErrorEvent
+
+function xhrError(status: number, responseText: string): AdminError {
+  let detail: string | undefined
+  try {
+    const body = JSON.parse(responseText) as { detail?: unknown }
+    detail = formatErrorDetail(body.detail)
+  } catch {
+    detail = undefined
+  }
+  if (status === 401) return new AdminError(detail ?? '未登录', 'auth', status, detail)
+  if (status === 403) return new AdminError(detail ?? '权限不足', 'forbidden', status, detail)
+  return new AdminError(detail ?? `服务器错误 (HTTP ${status})`, 'server', status, detail)
+}
+
+export function uploadImportWithProgress(
+  file: File,
+  onProgress?: (update: ImportProgressUpdate) => void,
+): Promise<ImportBatchOut> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData()
+    fd.append('file', file)
+
+    const xhr = new XMLHttpRequest()
+    let consumedLength = 0
+    let completedBatch: ImportBatchOut | null = null
+    let streamError: AdminError | null = null
+    let lastProgress = 0
+
+    const report = (update: ImportProgressUpdate) => {
+      lastProgress = Math.max(lastProgress, Math.min(100, Math.round(update.progress)))
+      onProgress?.({ ...update, progress: lastProgress })
+    }
+
+    const handleEvent = (event: ImportStreamEvent) => {
+      if (event.type === 'progress') {
+        report({
+          stage: event.stage,
+          progress: event.progress,
+          message: event.message,
+          processedRows: event.processed_rows,
+          totalRows: event.total_rows,
+        })
+        return
+      }
+      if (event.type === 'complete') {
+        completedBatch = event.batch
+        report({ stage: 'complete', progress: 100, message: event.message })
+        return
+      }
+      streamError = new AdminError(event.message, 'server', 400, event.message)
+      report({ stage: 'error', progress: lastProgress, message: event.message })
+    }
+
+    const consumeEvents = (flush = false) => {
+      const text = xhr.responseText
+      let newline = text.indexOf('\n', consumedLength)
+      while (newline >= 0) {
+        const line = text.slice(consumedLength, newline).trim()
+        consumedLength = newline + 1
+        if (line) handleEvent(JSON.parse(line) as ImportStreamEvent)
+        newline = text.indexOf('\n', consumedLength)
+      }
+      if (flush) {
+        const line = text.slice(consumedLength).trim()
+        consumedLength = text.length
+        if (line) handleEvent(JSON.parse(line) as ImportStreamEvent)
+      }
+    }
+
+    xhr.open('POST', `${API_BASE}/api/admin/imports/stream`)
+    xhr.withCredentials = true
+    xhr.upload.onprogress = (event) => {
+      const progress = event.lengthComputable && event.total > 0
+        ? Math.round((event.loaded / event.total) * 35)
+        : Math.max(lastProgress, 5)
+      const loadedMb = (event.loaded / 1024 / 1024).toFixed(1)
+      const totalMb = event.lengthComputable ? (event.total / 1024 / 1024).toFixed(1) : null
+      report({
+        stage: 'uploading',
+        progress,
+        message: totalMb ? `正在上传文件（${loadedMb}/${totalMb} MB）` : '正在上传文件',
+      })
+    }
+    xhr.upload.onload = () => {
+      report({ stage: 'uploading', progress: 35, message: '文件上传完成，等待服务器处理' })
+    }
+    xhr.onprogress = () => {
+      try {
+        consumeEvents()
+      } catch {
+        streamError = new AdminError('无法解析导入进度响应', 'server')
+      }
+    }
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(xhrError(xhr.status, xhr.responseText))
+        return
+      }
+      try {
+        consumeEvents(true)
+      } catch {
+        reject(new AdminError('无法解析导入进度响应', 'server'))
+        return
+      }
+      if (streamError) {
+        reject(streamError)
+      } else if (completedBatch) {
+        resolve(completedBatch)
+      } else {
+        reject(new AdminError('导入连接已结束，但未收到完成结果', 'server'))
+      }
+    }
+    xhr.onerror = () => {
+      const error = new AdminError('网络连接失败，请确认后端服务已启动', 'network')
+      report({ stage: 'error', progress: lastProgress, message: error.message })
+      reject(error)
+    }
+    xhr.onabort = () => {
+      const error = new AdminError('文件导入已取消', 'network')
+      report({ stage: 'error', progress: lastProgress, message: error.message })
+      reject(error)
+    }
+    xhr.send(fd)
   })
 }
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from io import BytesIO, StringIO
 from pathlib import Path
+from collections.abc import Callable
 from typing import Protocol
 
 from openpyxl import Workbook, load_workbook
@@ -65,6 +66,9 @@ ACTION_PREFIXES = (
 
 class Classifier(Protocol):
     async def classify(self, *, desc: str, dept: str, area: str) -> ClassificationResult: ...
+
+
+ImportProgressCallback = Callable[[str, int, int], None]
 
 
 @dataclass(frozen=True)
@@ -334,13 +338,18 @@ async def parse_import_file(
     content: bytes,
     classifier: Classifier | None = None,
     department_resolver: DepartmentResolver | None = None,
+    progress_callback: ImportProgressCallback | None = None,
 ) -> ParsedImport:
     classifier = classifier or LLMClassifier()
     raw_rows = read_rows(filename, content)
     parsed_rows: list[ParsedImportRow] = []
     week_keys: set[str] = set()
+    total_rows = len(raw_rows)
+    if progress_callback:
+        progress_callback("parsing", 0, total_rows)
 
-    for idx, raw in enumerate(raw_rows, start=2):
+    for position, raw in enumerate(raw_rows, start=1):
+        idx = position + 1
         structural_errors: list[str] = []
         review_errors: list[str] = []
         ticket_date = parse_date(raw.get("日期"))
@@ -364,6 +373,8 @@ async def parse_import_file(
         department_confidence = None
         department_reason = None
         if department_resolver is not None and raw_dept and desc:
+            if progress_callback:
+                progress_callback("resolving", position, total_rows)
             resolution = await department_resolver.resolve(
                 raw_dept=raw_dept,
                 desc=desc,
@@ -381,6 +392,8 @@ async def parse_import_file(
 
         classification = None
         if not structural_errors:
+            if progress_callback:
+                progress_callback("classifying", position, total_rows)
             classification = await classifier.classify(desc=desc, dept=dept, area=area)
             if not classification.is_confident:
                 review_errors.append("分类置信度不足，需要人工确认")
@@ -414,6 +427,8 @@ async def parse_import_file(
                 validation_errors=[*structural_errors, *review_errors],
             )
         )
+        if progress_callback:
+            progress_callback("processed", position, total_rows)
 
     if len(week_keys) != 1:
         raise ImportValidationError("单个文件必须只包含一个 ISO 周次的数据")

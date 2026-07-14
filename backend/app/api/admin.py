@@ -1,3 +1,8 @@
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from io import BytesIO
 
@@ -54,6 +59,7 @@ from app.services.departments import (
 )
 from app.services.importer import (
     ImportValidationError,
+    ParsedImport,
     make_template_csv,
     make_template_xlsx,
     normalize_area,
@@ -63,10 +69,76 @@ from app.services.snapshots import persist_snapshot, rebuild_snapshots
 from app.services.week import date_label, week_key_from_date
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+logger = logging.getLogger(__name__)
 
 
 def serialize_batch(batch: ImportBatch) -> ImportBatchOut:
     return ImportBatchOut.model_validate(batch)
+
+
+def _persist_import_batch(
+    *,
+    db: Session,
+    request: Request,
+    user: User,
+    filename: str,
+    parsed: ParsedImport,
+) -> ImportBatch:
+    batch = ImportBatch(
+        filename=filename,
+        file_sha256=parsed.file_sha256,
+        status=ImportStatus.DRAFT,
+        week_key=parsed.week_key,
+        total_rows=len(parsed.rows),
+        error_count=parsed.error_count,
+        uploaded_by_id=user.id,
+    )
+    db.add(batch)
+    db.flush()
+    for row in parsed.rows:
+        db.add(
+            ImportRow(
+                batch_id=batch.id,
+                source_row_no=row.source_row_no,
+                ticket_date=row.ticket_date,
+                week_key=row.week_key,
+                department_id=row.department_id,
+                dept=row.dept,
+                area=row.area,
+                desc=row.desc,
+                department_source=row.department_source,
+                department_confidence=row.department_confidence,
+                department_reason=row.department_reason,
+                model_category=row.model_category,
+                model_confidence=row.model_confidence,
+                model_reason=row.model_reason,
+                final_category=row.final_category,
+                validation_status=row.validation_status,
+                validation_errors=row.validation_errors,
+            )
+        )
+    write_audit(
+        db,
+        actor=user,
+        action="import_uploaded",
+        entity_type="import_batch",
+        entity_id=batch.id,
+        metadata={
+            "filename": batch.filename,
+            "weekKey": batch.week_key,
+            "rows": batch.total_rows,
+        },
+        request=request,
+    )
+    db.commit()
+    stored = db.scalar(
+        select(ImportBatch)
+        .options(selectinload(ImportBatch.rows))
+        .where(ImportBatch.id == batch.id)
+    )
+    if stored is None:
+        raise RuntimeError("导入批次写入后无法读取")
+    return stored
 
 
 def _load_department(db: Session, department_id: int) -> Department | None:
@@ -362,60 +434,129 @@ async def create_import(
     except ImportValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    batch = ImportBatch(
-        filename=file.filename or "upload",
-        file_sha256=parsed.file_sha256,
-        status=ImportStatus.DRAFT,
-        week_key=parsed.week_key,
-        total_rows=len(parsed.rows),
-        error_count=parsed.error_count,
-        uploaded_by_id=user.id,
-    )
-    db.add(batch)
-    db.flush()
-    for row in parsed.rows:
-        db.add(
-            ImportRow(
-                batch_id=batch.id,
-                source_row_no=row.source_row_no,
-                ticket_date=row.ticket_date,
-                week_key=row.week_key,
-                department_id=row.department_id,
-                dept=row.dept,
-                area=row.area,
-                desc=row.desc,
-                department_source=row.department_source,
-                department_confidence=row.department_confidence,
-                department_reason=row.department_reason,
-                model_category=row.model_category,
-                model_confidence=row.model_confidence,
-                model_reason=row.model_reason,
-                final_category=row.final_category,
-                validation_status=row.validation_status,
-                validation_errors=row.validation_errors,
-            )
-        )
-    write_audit(
-        db,
-        actor=user,
-        action="import_uploaded",
-        entity_type="import_batch",
-        entity_id=batch.id,
-        metadata={
-            "filename": batch.filename,
-            "weekKey": batch.week_key,
-            "rows": batch.total_rows,
-        },
-        request=request,
-    )
-    db.commit()
-    db.refresh(batch)
     return serialize_batch(
-        db.scalar(
-            select(ImportBatch)
-            .options(selectinload(ImportBatch.rows))
-            .where(ImportBatch.id == batch.id)
+        _persist_import_batch(
+            db=db,
+            request=request,
+            user=user,
+            filename=file.filename or "upload",
+            parsed=parsed,
         )
+    )
+
+
+@router.post("/imports/stream")
+async def create_import_stream(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(Role.ADMIN, Role.EDITOR)),
+) -> StreamingResponse:
+    content = await file.read()
+    filename = file.filename or "upload"
+
+    async def event_stream() -> AsyncIterator[str]:
+        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+
+        def emit(event: dict[str, object]) -> None:
+            queue.put_nowait(event)
+
+        def report_progress(stage: str, current: int, total: int) -> None:
+            safe_total = max(total, 1)
+            if stage == "parsing":
+                progress = 42
+                message = f"文件结构解析完成，共识别到 {total} 行"
+            elif stage == "resolving":
+                progress = 45 + int(((current - 1) / safe_total) * 42)
+                message = f"正在识别第 {current}/{total} 行的科室"
+            elif stage == "classifying":
+                progress = 45 + int(((current - 0.5) / safe_total) * 42)
+                message = f"正在分类第 {current}/{total} 行的故障"
+            else:
+                progress = 45 + int((current / safe_total) * 42)
+                message = f"已完成 {current}/{total} 行识别"
+            emit(
+                {
+                    "type": "progress",
+                    "stage": "parsing" if stage == "parsing" else "classifying",
+                    "progress": min(progress, 87),
+                    "message": message,
+                    "processed_rows": current,
+                    "total_rows": total,
+                }
+            )
+
+        async def process_import() -> None:
+            try:
+                emit(
+                    {
+                        "type": "progress",
+                        "stage": "validating",
+                        "progress": 38,
+                        "message": "正在校验文件格式并加载科室索引",
+                    }
+                )
+                ensure_department_index(db)
+                parsed = await parse_import_file(
+                    filename=filename,
+                    content=content,
+                    department_resolver=DepartmentResolver(db),
+                    progress_callback=report_progress,
+                )
+                emit(
+                    {
+                        "type": "progress",
+                        "stage": "saving",
+                        "progress": 92,
+                        "message": f"正在写入 {len(parsed.rows)} 行导入结果",
+                        "processed_rows": len(parsed.rows),
+                        "total_rows": len(parsed.rows),
+                    }
+                )
+                batch = _persist_import_batch(
+                    db=db,
+                    request=request,
+                    user=user,
+                    filename=filename,
+                    parsed=parsed,
+                )
+                emit(
+                    {
+                        "type": "complete",
+                        "stage": "complete",
+                        "progress": 100,
+                        "message": f"导入完成，共 {batch.total_rows} 行",
+                        "batch": serialize_batch(batch).model_dump(mode="json"),
+                    }
+                )
+            except ImportValidationError as exc:
+                db.rollback()
+                emit({"type": "error", "message": str(exc)})
+            except Exception:
+                db.rollback()
+                logger.exception("流式导入失败: %s", filename)
+                emit({"type": "error", "message": "导入处理失败，请查看服务日志"})
+
+        task = asyncio.create_task(process_import())
+        try:
+            while True:
+                event = await queue.get()
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+                if event["type"] in {"complete", "error"}:
+                    break
+        finally:
+            if not task.done():
+                task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

@@ -162,6 +162,137 @@
   flex-wrap: wrap;
 }
 
+/* Import progress */
+.import-progress {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
+
+.import-progress__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 10px;
+}
+
+.import-progress__file {
+  overflow: hidden;
+  color: var(--text-h);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-progress__percent {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.import-progress__body {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(300px, auto);
+  align-items: center;
+  gap: 16px;
+}
+
+.import-progress__track {
+  position: relative;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--page-bg);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.import-progress__fill {
+  display: block;
+  position: relative;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.import-progress:not(.import-progress--complete):not(.import-progress--error)
+  .import-progress__fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.4) 45%,
+    transparent 70%
+  );
+  animation: import-progress-shimmer 1.2s linear infinite;
+}
+
+.import-progress__status {
+  display: grid;
+  grid-template-columns: auto minmax(180px, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.import-progress__stage {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.import-progress__message {
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-progress__rows {
+  color: var(--text);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.import-progress--complete .import-progress__fill {
+  background: #10b981;
+}
+
+.import-progress--complete .import-progress__stage {
+  background: rgba(16, 185, 129, 0.15);
+  color: #047857;
+}
+
+.import-progress--error .import-progress__fill {
+  background: #ef4444;
+}
+
+.import-progress--error .import-progress__stage {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+@keyframes import-progress-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
 /* Inputs */
 .input,
 .select {
@@ -647,5 +778,26 @@
 
   .department-alias-row .btn {
     justify-self: start;
+  }
+
+  .import-progress__body {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .import-progress__status {
+    grid-template-columns: auto 1fr;
+  }
+
+  .import-progress__rows {
+    grid-column: 2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .import-progress__fill,
+  .import-progress__fill::after {
+    animation: none;
+    transition: none;
   }
 }

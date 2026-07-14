@@ -3,15 +3,30 @@ import { Link } from '../router'
 import {
   downloadTemplate,
   listImports,
-  uploadImport,
+  uploadImportWithProgress,
   AdminError,
 } from '../api/admin'
-import type { ImportBatchOut, ImportStatus } from '../api/adminTypes'
+import type {
+  ImportBatchOut,
+  ImportProgressStage,
+  ImportProgressUpdate,
+  ImportStatus,
+} from '../api/adminTypes'
 import { useAuth } from './AdminApp'
 
 function formatDate(s: string | null): string {
   if (!s) return '—'
   return s.replace('T', ' ').slice(0, 16)
+}
+
+const progressStageLabels: Record<ImportProgressStage, string> = {
+  uploading: '上传文件',
+  validating: '校验文件',
+  parsing: '解析内容',
+  classifying: '识别与分类',
+  saving: '写入数据库',
+  complete: '导入完成',
+  error: '导入失败',
 }
 
 export default function ImportsListPage() {
@@ -23,6 +38,8 @@ export default function ImportsListPage() {
   const [filterStatus, setFilterStatus] = useState<ImportStatus | ''>('')
   const [uploadMsg, setUploadMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null)
   const [uploading, setUploading] = useState(false)
+  const [uploadFilename, setUploadFilename] = useState('')
+  const [uploadProgress, setUploadProgress] = useState<ImportProgressUpdate | null>(null)
   const [downloading, setDownloading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -78,8 +95,10 @@ export default function ImportsListPage() {
     if (!file) return
     setUploading(true)
     setUploadMsg(null)
+    setUploadFilename(file.name)
+    setUploadProgress({ stage: 'uploading', progress: 0, message: '正在准备上传文件' })
     try {
-      const batch = await uploadImport(file)
+      const batch = await uploadImportWithProgress(file, setUploadProgress)
       setUploadMsg({
         type: 'success',
         text: `上传成功：${batch.filename}（${batch.total_rows} 行）`,
@@ -90,9 +109,17 @@ export default function ImportsListPage() {
         onAuthExpired()
         return
       }
+      const message = err instanceof AdminError ? (err.detail ?? err.message) : '上传失败'
+      setUploadProgress((current) => ({
+        stage: 'error',
+        progress: current?.progress ?? 0,
+        message,
+        processedRows: current?.processedRows,
+        totalRows: current?.totalRows,
+      }))
       setUploadMsg({
         type: 'error',
-        text: err instanceof AdminError ? (err.detail ?? err.message) : '上传失败',
+        text: message,
       })
     } finally {
       setUploading(false)
@@ -119,7 +146,7 @@ export default function ImportsListPage() {
             onClick={() => fileRef.current?.click()}
             disabled={uploading}
           >
-            {uploading ? '上传中…' : '选择文件上传'}
+            {uploading ? '导入中…' : '选择文件上传'}
           </button>
         </div>
         <div className="toolbar-section">
@@ -144,6 +171,48 @@ export default function ImportsListPage() {
           </button>
         </div>
       </div>
+
+      {uploadProgress && (
+        <section
+          className={`import-progress import-progress--${uploadProgress.stage}`}
+          aria-live="polite"
+          aria-label={`${uploadFilename} 导入进度`}
+        >
+          <div className="import-progress__header">
+            <div className="import-progress__file" title={uploadFilename}>
+              {uploadFilename}
+            </div>
+            <strong className="import-progress__percent">{uploadProgress.progress}%</strong>
+          </div>
+          <div className="import-progress__body">
+            <div
+              className="import-progress__track"
+              role="progressbar"
+              aria-label="文件导入"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={uploadProgress.progress}
+              aria-valuetext={`${progressStageLabels[uploadProgress.stage]}：${uploadProgress.message}`}
+            >
+              <span
+                className="import-progress__fill"
+                style={{ width: `${uploadProgress.progress}%` }}
+              />
+            </div>
+            <div className="import-progress__status">
+              <span className="import-progress__stage">
+                {progressStageLabels[uploadProgress.stage]}
+              </span>
+              <span className="import-progress__message">{uploadProgress.message}</span>
+              {uploadProgress.totalRows !== undefined && uploadProgress.totalRows > 0 && (
+                <span className="import-progress__rows">
+                  {uploadProgress.processedRows ?? 0}/{uploadProgress.totalRows} 行
+                </span>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {uploadMsg && (
         <div className={`inline-msg inline-msg--${uploadMsg.type}`}>{uploadMsg.text}</div>
