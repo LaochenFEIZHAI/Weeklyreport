@@ -9,6 +9,7 @@ Start the backend from `backend/`:
 ```bash
 cp .env.example .env
 docker compose up -d db redis
+
 python -m pip install -e ".[dev]"
 alembic upgrade head
 python -m app.scripts.seed
