@@ -4,6 +4,7 @@ node_modules
 dist
 playwright-report
 test-results
+delivery
 backend
 *.log
 .env

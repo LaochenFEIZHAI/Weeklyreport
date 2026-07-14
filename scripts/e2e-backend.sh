@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 PORT="${PORT:-8010}"
-DB_PATH="${E2E_DATABASE_PATH:-/private/tmp/weeklyreport-e2e-${PORT}-$$.sqlite3}"
+TEMP_DIR="${TMPDIR:-/tmp}"
+DB_PATH="${E2E_DATABASE_PATH:-${TEMP_DIR%/}/weeklyreport-e2e-${PORT}-$$.sqlite3}"
 
 PYTHON_BIN="${BACKEND_PYTHON:-$BACKEND_DIR/.venv/bin/python}"
 ALEMBIC_BIN="${BACKEND_ALEMBIC:-$BACKEND_DIR/.venv/bin/alembic}"
