@@ -10,6 +10,7 @@ Production uses one public entrypoint:
 - `api`: FastAPI app. It runs `alembic upgrade head` before starting Uvicorn.
 - `db`: PostgreSQL 16 with a persistent named volume.
 - `redis`: Redis 7 with append-only persistence.
+- `upload-data`: persistent temporary chunks for resumable report uploads.
 - `bootstrap-admin`: one-shot tools profile used to create or repair the first admin account.
 
 The browser should talk to the `web` origin only. The frontend production build uses `VITE_API_BASE_URL=/`, so admin cookies and public API calls stay same-origin.
@@ -31,6 +32,8 @@ POSTGRES_PASSWORD=<long random password>
 JWT_SECRET=<long random secret>
 ADMIN_USERNAME=admin
 ADMIN_PASSWORD=<temporary admin password>
+MAX_UPLOAD_SIZE=104857600
+UPLOAD_SESSION_TTL_HOURS=24
 ```
 
 Then build and start:
@@ -160,6 +163,12 @@ docker compose --env-file .env.production -f docker-compose.prod.yml exec -T db 
 
 Redis is used as a cache for dashboard payloads. PostgreSQL is the source of truth.
 
+Incomplete uploads are stored in the `upload-data` Docker volume. Include that volume in host
+or volume-level backups when users may need to resume an upload after infrastructure recovery.
+Sessions older than `UPLOAD_SESSION_TTL_HOURS` are removed when a new upload begins. Do not run
+`docker compose down -v` during an upgrade because it deletes both business data and resumable
+upload state.
+
 ## Production Checklist
 
 - `.env.production` is not committed.
@@ -169,6 +178,7 @@ Redis is used as a cache for dashboard payloads. PostgreSQL is the source of tru
 - The first admin user has been bootstrapped.
 - Public dashboard and `/admin/login` both load through the web entrypoint.
 - Backups are scheduled for the PostgreSQL volume.
+- The `upload-data` volume remains attached across API rebuilds and restarts.
 
 ## Local Verification
 

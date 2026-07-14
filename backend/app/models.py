@@ -7,7 +7,15 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
-from app.constants import Category, DepartmentSource, ImportStatus, Role, RowStatus, WeekVersionStatus
+from app.constants import (
+    Category,
+    DepartmentSource,
+    ImportStatus,
+    Role,
+    RowStatus,
+    UploadStatus,
+    WeekVersionStatus,
+)
 from app.db.base import Base
 
 
@@ -92,6 +100,27 @@ class ImportBatch(Base):
 
     rows: Mapped[list["ImportRow"]] = relationship(
         back_populates="batch", cascade="all, delete-orphan", order_by="ImportRow.source_row_no"
+    )
+
+
+class ImportUploadSession(Base):
+    __tablename__ = "import_upload_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    file_sha256: Mapped[str] = mapped_column(String(64), index=True)
+    total_size: Mapped[int] = mapped_column(Integer)
+    uploaded_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[UploadStatus] = enum_column(
+        UploadStatus, default=UploadStatus.UPLOADING, nullable=False
+    )
+    uploaded_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    batch_id: Mapped[int | None] = mapped_column(
+        ForeignKey("import_batches.id", ondelete="SET NULL"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
 
 
@@ -187,3 +216,10 @@ class AuditLog(Base):
 
 Index("ix_week_versions_week_version", WeekVersion.week_key, WeekVersion.version_no, unique=True)
 Index("ix_import_rows_batch_row", ImportRow.batch_id, ImportRow.source_row_no, unique=True)
+Index(
+    "ix_import_upload_sessions_resume",
+    ImportUploadSession.uploaded_by_id,
+    ImportUploadSession.file_sha256,
+    ImportUploadSession.total_size,
+    ImportUploadSession.status,
+)

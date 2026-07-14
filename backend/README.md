@@ -52,6 +52,9 @@ Important environment variables:
 | `LLM_API_KEY` | API key for classification. Blank keeps imports in manual-review mode. |
 | `LLM_MODEL` | Chat completions model used by the classifier. |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | Seeded admin credentials. |
+| `UPLOAD_DIR` | Persistent directory for incomplete resumable uploads. |
+| `MAX_UPLOAD_SIZE` | Maximum declared upload size in bytes. Defaults to 100 MiB. |
+| `UPLOAD_SESSION_TTL_HOURS` | Hours to retain incomplete upload sessions. Defaults to 24. |
 
 ## Database
 
@@ -113,6 +116,9 @@ Admin endpoints use the `weeklyreport_session` HTTP-only cookie returned by logi
 | `GET` | `/api/admin/me` | Current user |
 | `GET` / `POST` / `PATCH` | `/api/admin/departments` | Canonical department index and aliases |
 | `GET` | `/api/admin/import-template?format=xlsx` | Download import template |
+| `POST` | `/api/admin/import-uploads` | Create or resume an upload session by SHA-256 and size |
+| `PUT` | `/api/admin/import-uploads/{upload_id}/chunk` | Append one binary chunk at `Upload-Offset` |
+| `POST` | `/api/admin/import-uploads/{upload_id}/complete` | Verify and process a complete upload as an NDJSON stream |
 | `POST` | `/api/admin/imports` | Upload `.xlsx`, `.xlsm`, or `.csv` weekly tickets |
 | `GET` | `/api/admin/imports?weekKey=2026-W27&status=draft` | List import batches |
 | `GET` | `/api/admin/imports/{batch_id}` | Inspect parsed rows |
@@ -143,6 +149,12 @@ When the LLM is not configured, valid rows are still parsed but marked `needs_re
 Department values are normalized through the active department index before category
 classification. Exact aliases are deterministic; unmatched or ambiguous locations can only
 be classified to an active canonical department, and low-confidence results require review.
+
+The admin UI computes a SHA-256 fingerprint and uploads files in 1 MiB chunks. If the page is
+refreshed, the network is interrupted, or the API container restarts, selecting the same file
+again resumes at the server-confirmed offset. Incomplete sessions expire after 24 hours by
+default. Docker deployments must persist `UPLOAD_DIR`; the production Compose file uses the
+`upload-data` named volume.
 
 ### Plain Text Weekly Report Format
 

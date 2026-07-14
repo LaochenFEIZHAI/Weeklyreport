@@ -21,6 +21,7 @@ function formatDate(s: string | null): string {
 }
 
 const progressStageLabels: Record<ImportProgressStage, string> = {
+  preparing: '准备文件',
   uploading: '上传文件',
   validating: '校验文件',
   parsing: '解析内容',
@@ -99,7 +100,7 @@ export default function ImportsListPage() {
     setUploading(true)
     setUploadMsg(null)
     setUploadFilename(file.name)
-    setUploadProgress({ stage: 'uploading', progress: 0, message: '正在准备上传文件' })
+    setUploadProgress({ stage: 'preparing', progress: 0, message: '正在准备文件断点续传' })
     try {
       const batch = await uploadImportWithProgress(file, setUploadProgress)
       setUploadMsg({

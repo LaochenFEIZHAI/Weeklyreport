@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -10,6 +11,7 @@ from fastapi import (
     APIRouter,
     Depends,
     File,
+    Header,
     HTTPException,
     Query,
     Request,
@@ -22,7 +24,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import get_current_user, require_roles
-from app.constants import DepartmentSource, ImportStatus, Role, RowStatus, WeekVersionStatus
+from app.constants import (
+    DepartmentSource,
+    ImportStatus,
+    Role,
+    RowStatus,
+    UploadStatus,
+    WeekVersionStatus,
+)
 from app.core.config import get_settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.session import get_db
@@ -32,6 +41,7 @@ from app.models import (
     DepartmentAlias,
     ImportBatch,
     ImportRow,
+    ImportUploadSession,
     Ticket,
     User,
     WeekVersion,
@@ -44,6 +54,9 @@ from app.schemas import (
     DepartmentPatch,
     ImportBatchOut,
     ImportRowsPatchRequest,
+    ImportUploadChunkOut,
+    ImportUploadCreate,
+    ImportUploadSessionOut,
     LoginRequest,
     UserCreate,
     UserOut,
@@ -66,6 +79,12 @@ from app.services.importer import (
     parse_import_file,
 )
 from app.services.snapshots import persist_snapshot, rebuild_snapshots
+from app.services.uploads import (
+    cleanup_expired_uploads,
+    remove_upload_file,
+    upload_file_sha256,
+    upload_path,
+)
 from app.services.week import date_label, week_key_from_date
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -76,6 +95,37 @@ def serialize_batch(batch: ImportBatch) -> ImportBatchOut:
     return ImportBatchOut.model_validate(batch)
 
 
+def serialize_upload_session(
+    session: ImportUploadSession, *, resumed: bool
+) -> ImportUploadSessionOut:
+    return ImportUploadSessionOut(
+        id=session.id,
+        filename=session.filename,
+        file_sha256=session.file_sha256,
+        total_size=session.total_size,
+        uploaded_size=session.uploaded_size,
+        chunk_size=get_settings().upload_chunk_size,
+        status=session.status.value,
+        resumed=resumed,
+        batch_id=session.batch_id,
+    )
+
+
+def _completed_import_stream(batch: ImportBatch) -> StreamingResponse:
+    event = {
+        "type": "complete",
+        "stage": "complete",
+        "progress": 100,
+        "message": f"文件此前已导入，共 {batch.total_rows} 行",
+        "batch": serialize_batch(batch).model_dump(mode="json"),
+    }
+    return StreamingResponse(
+        iter([json.dumps(event, ensure_ascii=False) + "\n"]),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
+
+
 def _persist_import_batch(
     *,
     db: Session,
@@ -83,6 +133,7 @@ def _persist_import_batch(
     user: User,
     filename: str,
     parsed: ParsedImport,
+    commit: bool = True,
 ) -> ImportBatch:
     batch = ImportBatch(
         filename=filename,
@@ -130,7 +181,10 @@ def _persist_import_batch(
         },
         request=request,
     )
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     stored = db.scalar(
         select(ImportBatch)
         .options(selectinload(ImportBatch.rows))
@@ -139,6 +193,137 @@ def _persist_import_batch(
     if stored is None:
         raise RuntimeError("导入批次写入后无法读取")
     return stored
+
+
+def _import_stream_response(
+    *,
+    request: Request,
+    db: Session,
+    user: User,
+    filename: str,
+    content: bytes,
+    upload_session_id: int | None = None,
+) -> StreamingResponse:
+    async def event_stream() -> AsyncIterator[str]:
+        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue()
+
+        def emit(event: dict[str, object]) -> None:
+            queue.put_nowait(event)
+
+        def report_progress(stage: str, current: int, total: int) -> None:
+            safe_total = max(total, 1)
+            if stage == "parsing":
+                progress = 42
+                message = f"文件结构解析完成，共识别到 {total} 行"
+            elif stage == "resolving":
+                progress = 45 + int(((current - 1) / safe_total) * 42)
+                message = f"正在识别第 {current}/{total} 行的科室"
+            elif stage == "classifying":
+                progress = 45 + int(((current - 0.5) / safe_total) * 42)
+                message = f"正在分类第 {current}/{total} 行的故障"
+            else:
+                progress = 45 + int((current / safe_total) * 42)
+                message = f"已完成 {current}/{total} 行识别"
+            emit(
+                {
+                    "type": "progress",
+                    "stage": "parsing" if stage == "parsing" else "classifying",
+                    "progress": min(progress, 87),
+                    "message": message,
+                    "processed_rows": current,
+                    "total_rows": total,
+                }
+            )
+
+        async def process_import() -> None:
+            try:
+                emit(
+                    {
+                        "type": "progress",
+                        "stage": "validating",
+                        "progress": 38,
+                        "message": "正在校验文件格式并加载科室索引",
+                    }
+                )
+                ensure_department_index(db)
+                parsed = await parse_import_file(
+                    filename=filename,
+                    content=content,
+                    department_resolver=DepartmentResolver(db),
+                    progress_callback=report_progress,
+                )
+                emit(
+                    {
+                        "type": "progress",
+                        "stage": "saving",
+                        "progress": 92,
+                        "message": f"正在写入 {len(parsed.rows)} 行导入结果",
+                        "processed_rows": len(parsed.rows),
+                        "total_rows": len(parsed.rows),
+                    }
+                )
+                batch = _persist_import_batch(
+                    db=db,
+                    request=request,
+                    user=user,
+                    filename=filename,
+                    parsed=parsed,
+                    commit=upload_session_id is None,
+                )
+                if upload_session_id is not None:
+                    upload_session = db.get(ImportUploadSession, upload_session_id)
+                    if upload_session is None:
+                        raise RuntimeError("上传会话不存在")
+                    upload_session.status = UploadStatus.COMPLETED
+                    upload_session.batch_id = batch.id
+                    db.commit()
+                    remove_upload_file(upload_session_id)
+                emit(
+                    {
+                        "type": "complete",
+                        "stage": "complete",
+                        "progress": 100,
+                        "message": f"导入完成，共 {batch.total_rows} 行",
+                        "batch": serialize_batch(batch).model_dump(mode="json"),
+                    }
+                )
+            except ImportValidationError as exc:
+                db.rollback()
+                if upload_session_id is not None:
+                    upload_session = db.get(ImportUploadSession, upload_session_id)
+                    if upload_session is not None:
+                        upload_session.status = UploadStatus.FAILED
+                        db.commit()
+                    remove_upload_file(upload_session_id)
+                emit({"type": "error", "message": str(exc)})
+            except Exception:
+                db.rollback()
+                logger.exception("流式导入失败: %s", filename)
+                emit({"type": "error", "message": "导入处理失败，请查看服务日志"})
+
+        task = asyncio.create_task(process_import())
+        try:
+            while True:
+                event = await queue.get()
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+                if event["type"] in {"complete", "error"}:
+                    break
+        finally:
+            if not task.done():
+                task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+            if task.cancelled():
+                db.rollback()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 def _load_department(db: Session, department_id: int) -> Department | None:
@@ -453,110 +638,195 @@ async def create_import_stream(
     user: User = Depends(require_roles(Role.ADMIN, Role.EDITOR)),
 ) -> StreamingResponse:
     content = await file.read()
-    filename = file.filename or "upload"
+    return _import_stream_response(
+        request=request,
+        db=db,
+        user=user,
+        filename=file.filename or "upload",
+        content=content,
+    )
 
-    async def event_stream() -> AsyncIterator[str]:
-        queue: asyncio.Queue[dict[str, object]] = asyncio.Queue()
 
-        def emit(event: dict[str, object]) -> None:
-            queue.put_nowait(event)
+@router.post("/import-uploads", response_model=ImportUploadSessionOut)
+def create_or_resume_import_upload(
+    payload: ImportUploadCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(Role.ADMIN, Role.EDITOR)),
+) -> ImportUploadSessionOut:
+    settings = get_settings()
+    if payload.total_size > settings.max_upload_size:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=f"文件不能超过 {settings.max_upload_size // 1024 // 1024} MB",
+        )
 
-        def report_progress(stage: str, current: int, total: int) -> None:
-            safe_total = max(total, 1)
-            if stage == "parsing":
-                progress = 42
-                message = f"文件结构解析完成，共识别到 {total} 行"
-            elif stage == "resolving":
-                progress = 45 + int(((current - 1) / safe_total) * 42)
-                message = f"正在识别第 {current}/{total} 行的科室"
-            elif stage == "classifying":
-                progress = 45 + int(((current - 0.5) / safe_total) * 42)
-                message = f"正在分类第 {current}/{total} 行的故障"
-            else:
-                progress = 45 + int((current / safe_total) * 42)
-                message = f"已完成 {current}/{total} 行识别"
-            emit(
-                {
-                    "type": "progress",
-                    "stage": "parsing" if stage == "parsing" else "classifying",
-                    "progress": min(progress, 87),
-                    "message": message,
-                    "processed_rows": current,
-                    "total_rows": total,
-                }
-            )
+    expired_upload_count = cleanup_expired_uploads(db)
+    sessions = db.scalars(
+        select(ImportUploadSession)
+        .where(
+            ImportUploadSession.uploaded_by_id == user.id,
+            ImportUploadSession.file_sha256 == payload.file_sha256,
+            ImportUploadSession.total_size == payload.total_size,
+            ImportUploadSession.status.in_(
+                [UploadStatus.UPLOADING, UploadStatus.PROCESSING, UploadStatus.COMPLETED]
+            ),
+        )
+        .order_by(ImportUploadSession.created_at.desc())
+    ).all()
+    for session in sessions:
+        if session.status == UploadStatus.COMPLETED:
+            if session.batch_id is not None and db.get(ImportBatch, session.batch_id) is not None:
+                if expired_upload_count:
+                    db.commit()
+                return serialize_upload_session(session, resumed=True)
+            continue
 
-        async def process_import() -> None:
-            try:
-                emit(
-                    {
-                        "type": "progress",
-                        "stage": "validating",
-                        "progress": 38,
-                        "message": "正在校验文件格式并加载科室索引",
-                    }
-                )
-                ensure_department_index(db)
-                parsed = await parse_import_file(
-                    filename=filename,
-                    content=content,
-                    department_resolver=DepartmentResolver(db),
-                    progress_callback=report_progress,
-                )
-                emit(
-                    {
-                        "type": "progress",
-                        "stage": "saving",
-                        "progress": 92,
-                        "message": f"正在写入 {len(parsed.rows)} 行导入结果",
-                        "processed_rows": len(parsed.rows),
-                        "total_rows": len(parsed.rows),
-                    }
-                )
-                batch = _persist_import_batch(
-                    db=db,
-                    request=request,
-                    user=user,
-                    filename=filename,
-                    parsed=parsed,
-                )
-                emit(
-                    {
-                        "type": "complete",
-                        "stage": "complete",
-                        "progress": 100,
-                        "message": f"导入完成，共 {batch.total_rows} 行",
-                        "batch": serialize_batch(batch).model_dump(mode="json"),
-                    }
-                )
-            except ImportValidationError as exc:
-                db.rollback()
-                emit({"type": "error", "message": str(exc)})
-            except Exception:
-                db.rollback()
-                logger.exception("流式导入失败: %s", filename)
-                emit({"type": "error", "message": "导入处理失败，请查看服务日志"})
+        path = upload_path(session.id)
+        disk_size = path.stat().st_size if path.exists() else 0
+        if disk_size > session.total_size:
+            session.status = UploadStatus.FAILED
+            remove_upload_file(session.id)
+            continue
+        session.filename = payload.filename
+        session.uploaded_size = disk_size
+        session.status = UploadStatus.UPLOADING
+        db.commit()
+        return serialize_upload_session(session, resumed=disk_size > 0)
 
-        task = asyncio.create_task(process_import())
-        try:
-            while True:
-                event = await queue.get()
-                yield json.dumps(event, ensure_ascii=False) + "\n"
-                if event["type"] in {"complete", "error"}:
-                    break
-        finally:
-            if not task.done():
-                task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+    session = ImportUploadSession(
+        filename=payload.filename,
+        file_sha256=payload.file_sha256,
+        total_size=payload.total_size,
+        uploaded_size=0,
+        status=UploadStatus.UPLOADING,
+        uploaded_by_id=user.id,
+    )
+    db.add(session)
+    db.flush()
+    upload_path(session.id).touch(exist_ok=True)
+    db.commit()
+    db.refresh(session)
+    return serialize_upload_session(session, resumed=False)
 
-    return StreamingResponse(
-        event_stream(),
-        media_type="application/x-ndjson",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "X-Accel-Buffering": "no",
-        },
+
+@router.put("/import-uploads/{upload_id}/chunk", response_model=ImportUploadChunkOut)
+async def append_import_upload_chunk(
+    upload_id: int,
+    request: Request,
+    upload_offset: int = Header(alias="Upload-Offset", ge=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(Role.ADMIN, Role.EDITOR)),
+) -> ImportUploadChunkOut:
+    settings = get_settings()
+    session = db.scalar(
+        select(ImportUploadSession)
+        .where(
+            ImportUploadSession.id == upload_id,
+            ImportUploadSession.uploaded_by_id == user.id,
+        )
+        .with_for_update()
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="上传会话不存在")
+    if session.status != UploadStatus.UPLOADING:
+        raise HTTPException(status_code=409, detail="上传会话当前不能接收分片")
+
+    path = upload_path(session.id)
+    disk_size = path.stat().st_size if path.exists() else 0
+    if disk_size > session.total_size:
+        session.status = UploadStatus.FAILED
+        db.commit()
+        remove_upload_file(session.id)
+        raise HTTPException(status_code=409, detail="服务端临时文件大小异常，请重新上传")
+    if session.uploaded_size != disk_size:
+        session.uploaded_size = disk_size
+    if upload_offset != session.uploaded_size:
+        db.commit()
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "上传偏移不一致",
+                "expected_offset": session.uploaded_size,
+            },
+        )
+
+    chunk = await request.body()
+    if not chunk:
+        raise HTTPException(status_code=400, detail="上传分片不能为空")
+    if len(chunk) > settings.upload_chunk_size:
+        raise HTTPException(status_code=413, detail="上传分片超过允许大小")
+    if session.uploaded_size + len(chunk) > session.total_size:
+        raise HTTPException(status_code=400, detail="上传内容超过文件声明大小")
+
+    with path.open("ab") as handle:
+        handle.write(chunk)
+        handle.flush()
+        os.fsync(handle.fileno())
+    session.uploaded_size += len(chunk)
+    db.commit()
+    return ImportUploadChunkOut(
+        id=session.id,
+        uploaded_size=session.uploaded_size,
+        total_size=session.total_size,
+        complete=session.uploaded_size == session.total_size,
+    )
+
+
+@router.post("/import-uploads/{upload_id}/complete")
+def complete_import_upload(
+    upload_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(Role.ADMIN, Role.EDITOR)),
+) -> StreamingResponse:
+    session = db.scalar(
+        select(ImportUploadSession)
+        .where(
+            ImportUploadSession.id == upload_id,
+            ImportUploadSession.uploaded_by_id == user.id,
+        )
+        .with_for_update()
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="上传会话不存在")
+    if session.status == UploadStatus.COMPLETED and session.batch_id is not None:
+        batch = db.scalar(
+            select(ImportBatch)
+            .options(selectinload(ImportBatch.rows))
+            .where(ImportBatch.id == session.batch_id)
+        )
+        if batch is not None:
+            db.rollback()
+            return _completed_import_stream(batch)
+    if session.status != UploadStatus.UPLOADING:
+        raise HTTPException(status_code=409, detail="上传会话当前不能完成导入")
+
+    path = upload_path(session.id)
+    disk_size = path.stat().st_size if path.exists() else 0
+    if session.uploaded_size != session.total_size or disk_size != session.total_size:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "文件尚未上传完成",
+                "expected_offset": disk_size,
+            },
+        )
+    if upload_file_sha256(session.id) != session.file_sha256:
+        session.status = UploadStatus.FAILED
+        db.commit()
+        remove_upload_file(session.id)
+        raise HTTPException(status_code=400, detail="文件校验失败，请重新选择原文件上传")
+
+    content = path.read_bytes()
+    session.status = UploadStatus.PROCESSING
+    db.flush()
+    return _import_stream_response(
+        request=request,
+        db=db,
+        user=user,
+        filename=session.filename,
+        content=content,
+        upload_session_id=session.id,
     )
 
 

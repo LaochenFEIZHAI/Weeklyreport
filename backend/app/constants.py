@@ -30,6 +30,13 @@ class ImportStatus(StrEnum):
     FAILED = "failed"
 
 
+class UploadStatus(StrEnum):
+    UPLOADING = "uploading"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
 class RowStatus(StrEnum):
     VALID = "valid"
     NEEDS_REVIEW = "needs_review"

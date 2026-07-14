@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "change-me"
 
+    upload_dir: str = "./storage/uploads"
+    upload_chunk_size: int = 1024 * 1024
+    max_upload_size: int = 100 * 1024 * 1024
+    upload_session_ttl_hours: int = 24
+
     @field_validator("redis_url", "llm_base_url", "llm_api_key", mode="before")
     @classmethod
     def empty_string_to_none(cls, value: Any) -> Any:

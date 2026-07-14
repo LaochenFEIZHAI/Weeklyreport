@@ -5,6 +5,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://weeklyreport:weeklyreport@db:5432/weeklyreport
       REDIS_URL: redis://redis:6379/0
+      UPLOAD_DIR: /app/storage/uploads
     command: >
       sh -c "alembic upgrade head &&
       python -m app.scripts.normalize_departments &&

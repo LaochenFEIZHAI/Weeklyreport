@@ -1,10 +1,11 @@
+import hashlib
 import json
 
 from sqlalchemy import func, select
 
 from app.constants import Category, Role
 from app.core.security import hash_password
-from app.models import AuditLog, ImportBatch, ImportRow, User
+from app.models import AuditLog, ImportBatch, ImportRow, ImportUploadSession, User
 from app.services.classifier import ClassificationResult
 
 
@@ -16,6 +17,108 @@ class AlwaysPrinterClassifier:
 class AlwaysNetworkClassifier:
     async def classify(self, *, desc: str, dept: str, area: str) -> ClassificationResult:
         return ClassificationResult(Category.NETWORK, 0.98, "网络连通性问题")
+
+
+def test_resumable_import_upload_recovers_offset_and_reuses_completed_batch(
+    client, admin_user, db_session, upload_dir, monkeypatch
+) -> None:
+    monkeypatch.setattr("app.services.importer.LLMClassifier", AlwaysPrinterClassifier)
+    assert client.post(
+        "/api/admin/auth/login",
+        json={"username": "admin", "password": "change-me-test"},
+    ).status_code == 200
+
+    content = "日期,科室,问题描述\n2026-06-29,骨一科,打印机故障\n".encode()
+    file_sha256 = hashlib.sha256(content).hexdigest()
+    create_payload = {
+        "filename": "resumable.csv",
+        "file_sha256": file_sha256,
+        "total_size": len(content),
+    }
+
+    created_response = client.post("/api/admin/import-uploads", json=create_payload)
+    assert created_response.status_code == 200
+    created = created_response.json()
+    assert created["uploaded_size"] == 0
+    assert created["resumed"] is False
+
+    first_size = len(content) // 2
+    first_chunk = client.put(
+        f"/api/admin/import-uploads/{created['id']}/chunk",
+        content=content[:first_size],
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Upload-Offset": "0",
+        },
+    )
+    assert first_chunk.status_code == 200
+    assert first_chunk.json()["uploaded_size"] == first_size
+
+    resumed_response = client.post("/api/admin/import-uploads", json=create_payload)
+    assert resumed_response.status_code == 200
+    resumed = resumed_response.json()
+    assert resumed["id"] == created["id"]
+    assert resumed["uploaded_size"] == first_size
+    assert resumed["resumed"] is True
+
+    wrong_offset = client.put(
+        f"/api/admin/import-uploads/{created['id']}/chunk",
+        content=content[first_size:],
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Upload-Offset": "0",
+        },
+    )
+    assert wrong_offset.status_code == 409
+    assert wrong_offset.json()["detail"]["expected_offset"] == first_size
+
+    final_chunk = client.put(
+        f"/api/admin/import-uploads/{created['id']}/chunk",
+        content=content[first_size:],
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Upload-Offset": str(first_size),
+        },
+    )
+    assert final_chunk.status_code == 200
+    assert final_chunk.json() == {
+        "id": created["id"],
+        "uploaded_size": len(content),
+        "total_size": len(content),
+        "complete": True,
+    }
+
+    with client.stream(
+        "POST", f"/api/admin/import-uploads/{created['id']}/complete"
+    ) as response:
+        assert response.status_code == 200
+        events = [json.loads(line) for line in response.iter_lines() if line]
+
+    completed = events[-1]
+    assert completed["type"] == "complete"
+    assert completed["batch"]["filename"] == "resumable.csv"
+    assert completed["batch"]["total_rows"] == 1
+    assert not (upload_dir / f"{created['id']}.part").exists()
+
+    db_session.expire_all()
+    stored_session = db_session.get(ImportUploadSession, created["id"])
+    assert stored_session is not None
+    assert stored_session.batch_id == completed["batch"]["id"]
+    assert stored_session.status.value == "completed"
+
+    reused_response = client.post("/api/admin/import-uploads", json=create_payload)
+    assert reused_response.status_code == 200
+    reused = reused_response.json()
+    assert reused["id"] == created["id"]
+    assert reused["status"] == "completed"
+    assert reused["batch_id"] == completed["batch"]["id"]
+    assert reused["resumed"] is True
+
+    with client.stream(
+        "POST", f"/api/admin/import-uploads/{created['id']}/complete"
+    ) as response:
+        repeated_events = [json.loads(line) for line in response.iter_lines() if line]
+    assert repeated_events[-1]["batch"]["id"] == completed["batch"]["id"]
 
 
 def test_streaming_import_reports_progress_and_returns_batch(client, admin_user, monkeypatch) -> None:

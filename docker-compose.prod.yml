@@ -35,6 +35,9 @@ services:
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
       LLM_CONFIDENCE_THRESHOLD: ${LLM_CONFIDENCE_THRESHOLD:-0.75}
       LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-20}
+      UPLOAD_DIR: /app/storage/uploads
+      MAX_UPLOAD_SIZE: ${MAX_UPLOAD_SIZE:-104857600}
+      UPLOAD_SESSION_TTL_HOURS: ${UPLOAD_SESSION_TTL_HOURS:-24}
     depends_on:
       db:
         condition: service_healthy
@@ -44,6 +47,8 @@ services:
       sh -c "alembic upgrade head &&
       python -m app.scripts.normalize_departments &&
       uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    volumes:
+      - upload-data:/app/storage/uploads
     restart: unless-stopped
     healthcheck:
       test:
@@ -114,3 +119,4 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  upload-data:

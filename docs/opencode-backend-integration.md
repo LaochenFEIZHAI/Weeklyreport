@@ -91,7 +91,37 @@ file=@weekly.csv
 
 Required column names are `日期`, `科室`, and `问题描述`; optional column `区域` may be blank. A file must contain exactly one ISO week. The API returns parsed rows with `validation_status`, model classification, and editable `final_category`.
 
-For a UI that shows live upload/import progress, use the streaming-compatible endpoint instead:
+The preferred browser flow uses resumable upload sessions. Compute the file SHA-256, then create
+or resume a session:
+
+```http
+POST /api/admin/import-uploads
+Content-Type: application/json
+
+{"filename":"weekly.csv","file_sha256":"<64 lowercase hex>","total_size":12345}
+```
+
+Upload binary chunks at the authoritative offset returned by the server:
+
+```http
+PUT /api/admin/import-uploads/{upload_id}/chunk
+Content-Type: application/octet-stream
+Upload-Offset: 0
+```
+
+A `409` offset response includes `detail.expected_offset`; continue from that byte. When
+`uploaded_size == total_size`, start verification and import processing:
+
+```http
+POST /api/admin/import-uploads/{upload_id}/complete
+Accept: application/x-ndjson
+```
+
+The completion response emits the same progress and terminal events documented below. Repeating
+the create request with the same user, SHA-256, and size resumes an incomplete upload or reuses
+its completed batch. Incomplete sessions expire after 24 hours by default.
+
+For legacy clients, the single-request streaming-compatible endpoint remains available:
 
 ```http
 POST /api/admin/imports/stream

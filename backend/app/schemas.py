@@ -107,6 +107,31 @@ class ImportBatchOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ImportUploadCreate(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    file_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    total_size: int = Field(ge=1)
+
+
+class ImportUploadSessionOut(BaseModel):
+    id: int
+    filename: str
+    file_sha256: str
+    total_size: int
+    uploaded_size: int
+    chunk_size: int
+    status: str
+    resumed: bool
+    batch_id: int | None
+
+
+class ImportUploadChunkOut(BaseModel):
+    id: int
+    uploaded_size: int
+    total_size: int
+    complete: bool
+
+
 class ImportRowPatch(BaseModel):
     id: int
     ticket_date: date | None = None

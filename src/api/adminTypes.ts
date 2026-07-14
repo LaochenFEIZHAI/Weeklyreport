@@ -13,6 +13,7 @@ export type WeekVersionStatus = 'active' | 'archived'
 export type DepartmentSource = 'alias' | 'llm' | 'manual' | 'fallback'
 
 export type ImportProgressStage =
+  | 'preparing'
   | 'uploading'
   | 'validating'
   | 'parsing'

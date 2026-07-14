@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js'
+import { bytesToHex } from '@noble/hashes/utils.js'
+
 import type {
   AuditLogOut,
   Category,
@@ -41,6 +44,10 @@ const API_BASE = (
 
 function formatErrorDetail(detail: unknown): string | undefined {
   if (typeof detail === 'string') return detail
+  if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    const message = (detail as { message?: unknown }).message
+    if (typeof message === 'string') return message
+  }
   if (Array.isArray(detail)) {
     const lines = detail
       .map((item) => {
@@ -193,6 +200,25 @@ type ImportStreamEvent =
   | ImportStreamCompleteEvent
   | ImportStreamErrorEvent
 
+interface ImportUploadSessionResponse {
+  id: number
+  filename: string
+  file_sha256: string
+  total_size: number
+  uploaded_size: number
+  chunk_size: number
+  status: 'uploading' | 'processing' | 'completed' | 'failed'
+  resumed: boolean
+  batch_id: number | null
+}
+
+interface ImportUploadChunkResponse {
+  id: number
+  uploaded_size: number
+  total_size: number
+  complete: boolean
+}
+
 function xhrError(status: number, responseText: string): AdminError {
   let detail: string | undefined
   try {
@@ -206,25 +232,90 @@ function xhrError(status: number, responseText: string): AdminError {
   return new AdminError(detail ?? `服务器错误 (HTTP ${status})`, 'server', status, detail)
 }
 
-export function uploadImportWithProgress(
+async function hashImportFile(
   file: File,
+  onProgress?: (update: ImportProgressUpdate) => void,
+): Promise<string> {
+  const hasher = sha256.create()
+  const hashChunkSize = 4 * 1024 * 1024
+  let offset = 0
+  while (offset < file.size) {
+    const end = Math.min(offset + hashChunkSize, file.size)
+    hasher.update(new Uint8Array(await file.slice(offset, end).arrayBuffer()))
+    offset = end
+    onProgress?.({
+      stage: 'preparing',
+      progress: Math.max(1, Math.round((offset / file.size) * 5)),
+      message: `正在计算文件指纹（${Math.round((offset / file.size) * 100)}%）`,
+    })
+  }
+  return bytesToHex(hasher.digest())
+}
+
+function uploadImportChunk(
+  uploadId: number,
+  chunk: Blob,
+  offset: number,
+  totalSize: number,
+  onProgress?: (update: ImportProgressUpdate) => void,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', `${API_BASE}/api/admin/import-uploads/${uploadId}/chunk`)
+    xhr.withCredentials = true
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.setRequestHeader('Upload-Offset', String(offset))
+    xhr.upload.onprogress = (event) => {
+      const chunkLoaded = event.lengthComputable ? event.loaded : 0
+      const uploaded = Math.min(offset + chunkLoaded, totalSize)
+      onProgress?.({
+        stage: 'uploading',
+        progress: 5 + Math.round((uploaded / totalSize) * 30),
+        message: `正在分片上传（${(uploaded / 1024 / 1024).toFixed(1)}/${(totalSize / 1024 / 1024).toFixed(1)} MB）`,
+      })
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const body = JSON.parse(xhr.responseText) as ImportUploadChunkResponse
+        resolve(body.uploaded_size)
+        return
+      }
+      if (xhr.status === 409) {
+        try {
+          const body = JSON.parse(xhr.responseText) as {
+            detail?: { expected_offset?: unknown }
+          }
+          if (typeof body.detail?.expected_offset === 'number') {
+            resolve(body.detail.expected_offset)
+            return
+          }
+        } catch {
+          // Fall through to the standard error below.
+        }
+      }
+      reject(xhrError(xhr.status, xhr.responseText))
+    }
+    xhr.onerror = () => reject(new AdminError('分片上传网络中断', 'network'))
+    xhr.onabort = () => reject(new AdminError('文件上传已取消', 'network'))
+    xhr.send(chunk)
+  })
+}
+
+function completeImportUpload(
+  uploadId: number,
   onProgress?: (update: ImportProgressUpdate) => void,
 ): Promise<ImportBatchOut> {
   return new Promise((resolve, reject) => {
-    const fd = new FormData()
-    fd.append('file', file)
-
     const xhr = new XMLHttpRequest()
     let consumedLength = 0
     let completedBatch: ImportBatchOut | null = null
     let streamError: AdminError | null = null
-    let lastProgress = 0
+    let lastProgress = 35
 
     const report = (update: ImportProgressUpdate) => {
       lastProgress = Math.max(lastProgress, Math.min(100, Math.round(update.progress)))
       onProgress?.({ ...update, progress: lastProgress })
     }
-
     const handleEvent = (event: ImportStreamEvent) => {
       if (event.type === 'progress') {
         report({
@@ -234,17 +325,14 @@ export function uploadImportWithProgress(
           processedRows: event.processed_rows,
           totalRows: event.total_rows,
         })
-        return
-      }
-      if (event.type === 'complete') {
+      } else if (event.type === 'complete') {
         completedBatch = event.batch
         report({ stage: 'complete', progress: 100, message: event.message })
-        return
+      } else {
+        streamError = new AdminError(event.message, 'server', 400, event.message)
+        report({ stage: 'error', progress: lastProgress, message: event.message })
       }
-      streamError = new AdminError(event.message, 'server', 400, event.message)
-      report({ stage: 'error', progress: lastProgress, message: event.message })
     }
-
     const consumeEvents = (flush = false) => {
       const text = xhr.responseText
       let newline = text.indexOf('\n', consumedLength)
@@ -261,23 +349,8 @@ export function uploadImportWithProgress(
       }
     }
 
-    xhr.open('POST', `${API_BASE}/api/admin/imports/stream`)
+    xhr.open('POST', `${API_BASE}/api/admin/import-uploads/${uploadId}/complete`)
     xhr.withCredentials = true
-    xhr.upload.onprogress = (event) => {
-      const progress = event.lengthComputable && event.total > 0
-        ? Math.round((event.loaded / event.total) * 35)
-        : Math.max(lastProgress, 5)
-      const loadedMb = (event.loaded / 1024 / 1024).toFixed(1)
-      const totalMb = event.lengthComputable ? (event.total / 1024 / 1024).toFixed(1) : null
-      report({
-        stage: 'uploading',
-        progress,
-        message: totalMb ? `正在上传文件（${loadedMb}/${totalMb} MB）` : '正在上传文件',
-      })
-    }
-    xhr.upload.onload = () => {
-      report({ stage: 'uploading', progress: 35, message: '文件上传完成，等待服务器处理' })
-    }
     xhr.onprogress = () => {
       try {
         consumeEvents()
@@ -296,26 +369,70 @@ export function uploadImportWithProgress(
         reject(new AdminError('无法解析导入进度响应', 'server'))
         return
       }
-      if (streamError) {
-        reject(streamError)
-      } else if (completedBatch) {
-        resolve(completedBatch)
-      } else {
-        reject(new AdminError('导入连接已结束，但未收到完成结果', 'server'))
-      }
+      if (streamError) reject(streamError)
+      else if (completedBatch) resolve(completedBatch)
+      else reject(new AdminError('导入连接已结束，但未收到完成结果', 'server'))
     }
-    xhr.onerror = () => {
-      const error = new AdminError('网络连接失败，请确认后端服务已启动', 'network')
-      report({ stage: 'error', progress: lastProgress, message: error.message })
-      reject(error)
-    }
-    xhr.onabort = () => {
-      const error = new AdminError('文件导入已取消', 'network')
-      report({ stage: 'error', progress: lastProgress, message: error.message })
-      reject(error)
-    }
-    xhr.send(fd)
+    xhr.onerror = () => reject(new AdminError('导入处理连接中断', 'network'))
+    xhr.onabort = () => reject(new AdminError('导入处理已取消', 'network'))
+    xhr.send()
   })
+}
+
+export async function uploadImportWithProgress(
+  file: File,
+  onProgress?: (update: ImportProgressUpdate) => void,
+): Promise<ImportBatchOut> {
+  onProgress?.({ stage: 'preparing', progress: 0, message: '正在准备文件断点续传' })
+  const fileSha256 = await hashImportFile(file, onProgress)
+  const session = await adminFetch<ImportUploadSessionResponse>('/api/admin/import-uploads', {
+    method: 'POST',
+    body: JSON.stringify({
+      filename: file.name,
+      file_sha256: fileSha256,
+      total_size: file.size,
+    }),
+  })
+
+  if (session.status === 'completed' && session.batch_id !== null) {
+    const batch = await getBatch(session.batch_id)
+    onProgress?.({ stage: 'complete', progress: 100, message: '文件此前已导入' })
+    return batch
+  }
+
+  let offset = session.uploaded_size
+  if (session.resumed && offset > 0) {
+    onProgress?.({
+      stage: 'uploading',
+      progress: 5 + Math.round((offset / file.size) * 30),
+      message: `已恢复上传，从 ${(offset / 1024 / 1024).toFixed(1)} MB 处继续`,
+    })
+  }
+
+  try {
+    while (offset < file.size) {
+      const chunkEnd = Math.min(offset + session.chunk_size, file.size)
+      const nextOffset = await uploadImportChunk(
+        session.id,
+        file.slice(offset, chunkEnd),
+        offset,
+        file.size,
+        onProgress,
+      )
+      if (nextOffset === offset) {
+        throw new AdminError('服务端上传偏移未推进，请重试', 'server')
+      }
+      offset = nextOffset
+    }
+    onProgress?.({ stage: 'uploading', progress: 35, message: '文件上传完成，正在校验完整性' })
+    return await completeImportUpload(session.id, onProgress)
+  } catch (error) {
+    if (error instanceof AdminError && error.kind === 'network') {
+      const message = `${error.message}；再次选择同一文件将自动续传`
+      throw new AdminError(message, 'network', error.status, message)
+    }
+    throw error
+  }
 }
 
 export function getBatch(id: number): Promise<ImportBatchOut> {
