@@ -228,7 +228,7 @@ cd Weeklyreport
 cp .env.production.example .env.production
 # 修改所有示例密码、JWT_SECRET、FRONTEND_ORIGIN 等配置
 ./scripts/update-production.sh
-docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm bootstrap-admin
+./scripts/production-compose.sh --profile tools run --rm bootstrap-admin
 ```
 
 以后每次更新只需等待 GitHub Actions 中的 `Verify and publish deployment images` 变绿，然后在服务器执行：
@@ -248,10 +248,10 @@ GHCR 包为私有时，服务器需要预先执行一次 `docker login ghcr.io`�
 如果 GitHub 暂时不可用，仍可在仓库根目录执行原来的本地构建兜底：
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+./scripts/production-compose.sh up -d --build
 ```
 
-生产环境由 Nginx 提供唯一入口，并将 `/api/*` 同源反向代理到 FastAPI。PostgreSQL 是事实数据源，Redis 仅用于缓存；不要在升级时执行 `docker compose down -v`。
+生产环境由 Nginx 提供唯一入口，并将 `/api/*` 同源反向代理到 FastAPI。生产运维命令必须通过 `scripts/production-compose.sh` 执行，避免 Docker Compose 对密码、JWT 或 API Key 中的 `$` 做变量插值。PostgreSQL 是事实数据源，Redis 仅用于缓存；不要在升级时执行 `docker compose down -v`。
 
 上线、HTTPS、安全配置、管理员重置、数据库密码轮换、备份和恢复详见 [生产部署指南](docs/production-deployment.md)。
 
@@ -259,7 +259,4 @@ docker compose --env-file .env.production -f docker-compose.prod.yml up -d --bui
 
 - [开发迭代指南](docs/development-iteration-guide.md)：面向参与开发的工程师，说明改动定位、数据迁移、测试策略和交付检查。
 - [后端说明](backend/README.md)：后端配置、导入规则和 API 清单。
-- [OpenCode/代理对接](docs/opencode-backend-integration.md)：面向编码代理的接口契约和操作护栏。
 - [生产部署指南](docs/production-deployment.md)：部署、运维、备份和恢复。
-
-面向零基础开发人员的本地分模块代码解读文档按项目要求不纳入 Git；文件名及排除规则见本地 `.gitignore`。

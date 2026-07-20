@@ -43,7 +43,8 @@ Important environment variables:
 
 | Name | Purpose |
 | --- | --- |
-| `DATABASE_URL` | SQLAlchemy URL. Docker uses `postgresql+psycopg://weeklyreport:weeklyreport@db:5432/weeklyreport`. |
+| `DATABASE_URL` | Optional explicit SQLAlchemy URL, primarily for local development and tests. |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_DB` | Connection fields used when `DATABASE_URL` is absent. Production uses these so special characters in passwords are encoded by SQLAlchemy instead of being interpolated into a URL. |
 | `REDIS_URL` | Redis URL for dashboard cache. Set it blank to disable cache. |
 | `FRONTEND_ORIGIN` | Allowed browser origin for cookie-based admin calls. |
 | `JWT_SECRET` | Signing key for the admin session cookie. Change before production. |

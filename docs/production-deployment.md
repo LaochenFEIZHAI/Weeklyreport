@@ -57,6 +57,10 @@ MAX_UPLOAD_SIZE=104857600
 UPLOAD_SESSION_TTL_HOURS=24
 ```
 
+Values are read without interpolation. For an unquoted entry, all text after the first `=` is literal. Passwords, JWT secrets, and API keys may contain `$`, `%`, `@`, `#`, spaces, and additional `=` characters without escaping. Matching outer single or double quotes may be used and are removed; inline comments are not supported because `#` may be part of a secret.
+
+Do not run production commands with `docker compose --env-file .env.production`. Compose interpolates `$NAME` in dotenv values and can silently truncate a secret when that name is unset. Use `scripts/update-production.sh` for updates and `scripts/production-compose.sh` for all other Compose operations. Both scripts load the file without evaluation or variable interpolation.
+
 Then pull the verified images and start:
 
 ```bash
@@ -66,7 +70,7 @@ Then pull the verified images and start:
 Create the first admin user:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm bootstrap-admin
+./scripts/production-compose.sh --profile tools run --rm bootstrap-admin
 ```
 
 Open:
@@ -100,7 +104,7 @@ ADMIN_RESET_PASSWORD=true
 Run:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml --profile tools run --rm bootstrap-admin
+./scripts/production-compose.sh --profile tools run --rm bootstrap-admin
 ```
 
 Set `ADMIN_RESET_PASSWORD=false` again after the reset.
@@ -113,11 +117,11 @@ role stored in an existing volume. If the API log reports `password
 authentication failed`, keep the volume, update `.env.production`, and run:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml exec -T db \
+./scripts/production-compose.sh exec -T db \
   sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres' \
   < deploy/postgres/sync-password.sql
 
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d api web
+./scripts/production-compose.sh up -d api web
 ```
 
 The SQL helper reads the new password from the database container environment;
@@ -142,15 +146,15 @@ The endpoint must be OpenAI-compatible and support `POST /chat/completions` with
 Check service health:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml ps
+./scripts/production-compose.sh ps
 curl -f http://localhost:${WEB_PORT:-8080}/healthz
 ```
 
 View logs:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml logs -f api
-docker compose --env-file .env.production -f docker-compose.prod.yml logs -f web
+./scripts/production-compose.sh logs -f api
+./scripts/production-compose.sh logs -f web
 ```
 
 Apply new code:
@@ -179,13 +183,13 @@ SKIP_GIT_PULL=true ./scripts/update-production.sh
 The old local-build path remains available as an emergency fallback:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+./scripts/production-compose.sh up -d --build
 ```
 
 The API container runs migrations on startup. For a manual migration check:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml exec api alembic current
+./scripts/production-compose.sh exec api alembic current
 ```
 
 ## Backup And Restore
@@ -193,15 +197,17 @@ docker compose --env-file .env.production -f docker-compose.prod.yml exec api al
 Back up PostgreSQL:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml exec -T db \
-  pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > weeklyreport-$(date +%Y%m%d-%H%M%S).sql
+./scripts/production-compose.sh exec -T db \
+  sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  > weeklyreport-$(date +%Y%m%d-%H%M%S).sql
 ```
 
 Restore into an empty database:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.prod.yml exec -T db \
-  psql -U "$POSTGRES_USER" "$POSTGRES_DB" < weeklyreport-backup.sql
+./scripts/production-compose.sh exec -T db \
+  sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  < weeklyreport-backup.sql
 ```
 
 Redis is used as a cache for dashboard payloads. PostgreSQL is the source of truth.

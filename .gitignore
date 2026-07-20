@@ -24,8 +24,9 @@ test-results
 delivery/
 storage/
 
-# Local onboarding guide (kept out of Git by project requirement)
+# Local project guides (kept out of Git by project requirement)
 docs/beginner-module-development-guide.md
+docs/opencode-backend-integration.md
 
 # Editor directories and files
 .vscode/*

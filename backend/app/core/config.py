@@ -3,6 +3,7 @@ from typing import Any
 
 from pydantic import AnyHttpUrl, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
 
 
 class Settings(BaseSettings):
@@ -10,7 +11,12 @@ class Settings(BaseSettings):
 
     app_name: str = "weeklyreport-backend"
     environment: str = "local"
-    database_url: str = "postgresql+psycopg://weeklyreport:weeklyreport@localhost:5432/weeklyreport"
+    database_url: str | None = None
+    postgres_user: str = "weeklyreport"
+    postgres_password: str = "weeklyreport"
+    postgres_host: str = "localhost"
+    postgres_port: int = 5432
+    postgres_db: str = "weeklyreport"
     redis_url: str | None = "redis://localhost:6379/0"
     frontend_origin: str = "http://localhost:5173"
 
@@ -39,6 +45,19 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @property
+    def sqlalchemy_url(self) -> URL:
+        if self.database_url:
+            return make_url(self.database_url)
+        return URL.create(
+            "postgresql+psycopg",
+            username=self.postgres_user,
+            password=self.postgres_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.postgres_db,
+        )
 
 
 @lru_cache

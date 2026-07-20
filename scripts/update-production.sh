@@ -34,12 +34,17 @@ if [[ -n "$TARGET_VERSION" ]]; then
   export APP_VERSION="$TARGET_VERSION"
 fi
 
-compose=(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
+# Docker Compose interpolates dollar-prefixed text inside --env-file values.
+# Load values literally, then disable Compose's own dotenv parsing.
+# shellcheck source=scripts/lib/load-production-env.sh
+source "$ROOT_DIR/scripts/lib/load-production-env.sh"
+load_production_env "$ENV_FILE"
+
+compose=(docker compose --env-file /dev/null -f "$COMPOSE_FILE")
 
 "${compose[@]}" config --quiet
 
-version_label="${APP_VERSION:-$(sed -n 's/^APP_VERSION=//p' "$ENV_FILE" | tail -n 1)}"
-version_label="${version_label:-latest}"
+version_label="${APP_VERSION:-latest}"
 echo "Pulling Weeklyreport images for version: $version_label"
 
 if ! "${compose[@]}" pull api web; then
